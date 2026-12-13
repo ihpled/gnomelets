@@ -862,10 +862,20 @@ export const Gnomelet = GObject.registerClass(
          * Removes the actor and cleans up references.
          */
         destroy() {
+            if (this._dragOverlay) {
+                this._dragOverlay.destroy();
+                this._dragOverlay = null;
+            }
             if (this._draggable) {
                 if (this._dragBeginId) this._draggable.disconnect(this._dragBeginId);
                 if (this._dragEndId) this._draggable.disconnect(this._dragEndId);
                 this._draggable = null;
+                this._dragBeginId = 0;
+                this._dragEndId = 0;
+            }
+            if (this._santaAI) {
+                this._santaAI.destroy();
+                this._santaAI = null;
             }
 
             if (this.actor) {
@@ -878,6 +888,10 @@ export const Gnomelet = GObject.registerClass(
                 this.actor.destroy();
                 this.actor = null;
             }
+            this._icon = null;
+            this._lastLandedWindow = null;
             this._frameImages = [];
+            this._settings = null;
+            this._resourceProvider = null;
         }
     });

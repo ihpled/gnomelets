@@ -144,6 +144,8 @@ class ChristmasGift {
             this.actor.destroy();
             this.actor = null;
         }
+        this._icon = null;
+        this._settings = null;
     }
 }
 
@@ -744,6 +746,10 @@ export class ChristmasTree {
         }
         this._anchorWindowActor = null;
         this._landedDockContainer = null;
+        this._icon = null;
+        this._treeFrames = [];
+        this._giftIcons = [];
+        this._settings = null;
     }
 }
 
@@ -1001,5 +1007,6 @@ export class ChristmasPropsManager {
         this._giftIcons = [];
         this._assetsLoaded = false;
         this._loading = false;
+        this._settings = null;
     }
 }

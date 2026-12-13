@@ -58,6 +58,12 @@ export class SantaAI {
         this._lastJumpSurface = null;
     }
 
+    destroy() {
+        this.clearTransientState();
+        this._targetTree = null;
+        this._g = null;
+    }
+
     /**
      * Called when Santa is picked up or dropped by the user: forget old target so
      * he immediately picks the nearest tree where he lands.

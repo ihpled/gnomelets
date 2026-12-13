@@ -16,22 +16,27 @@ https://github.com/user-attachments/assets/2a6e47ec-c063-4d65-87ba-e7559144d641
 *   **State Persistence**: Gnomelets remember where they were even after you restart the shell or disable/enable the extension.
 *   **Multi-Monitor Support**: They can travel and spawn across all your connected screens.
 *   **Smart AI Behavior**: Gnomelets employ intelligent jumping mechanics, detecting edges to perform daring leaps and predicting reachable windows to climb upwards dynamically.
-*   **Top Bar Controls**: A convenient menu in the top bar lets you instantly re-spawn all gnomelets or toggle their visibility on/off without opening settings.
-*   **Interactive Drag & Drop with Momentum**: Pick up gnomelets with your mouse and toss them! They now support physics-based throwing—release them while moving the mouse to fling them across the screen.
-*   **Dash to Dock (Ubuntu Dock) & Dash to Panel Support**: Gnomelets can now recognize, land on, and explore both Dash to Dock (Ubuntu Dock) and Dash to Panel if they are present on your screen!
+*   **Top Bar Controls**: A convenient menu in the top bar lets you instantly re-spawn all gnomelets, toggle their visibility, or toggle snowfall on/off without opening settings.
+*   **Interactive Drag & Drop with Momentum**: Pick up gnomelets—and Christmas trees!—with your mouse and toss them! They support physics-based throwing: release them while moving the mouse to fling them across the screen.
+*   **Dash to Dock (Ubuntu Dock) & Dash to Panel Support**: Gnomelets, mini Christmas trees, and accumulating snow recognize and interact with both Dash to Dock (Ubuntu Dock) and Dash to Panel.
+*   **Santa Christmas Behavior**: When Santa is active, twinkling mini Christmas trees drop onto your windows, dock, and desktop. Santas actively jump between windows and climb up or down window and monitor edges to place gifts beneath each tree!
+*   **Optional Snowfall & Accumulation**: Enable lightweight GPU-accelerated falling snow that gradually builds up a soft snow layer along the top edges of windows (respecting rounded corners and moving at native refresh rate), on top of your dock, and along the bottom of the screen (hidden behind foreground maximized windows).
+*   **Flexible Character Selection Modes**: Choose between a random mix up to a total count or exact individual counts per character.
 
 ## Configuration
 
 You can customize your experience via the extension settings:
 
-*   **Character Selection**: Select one or more characters (e.g., Kitten, Santa Claus, etc.) from the list. If multiple are selected, they will appear randomly! The list automatically updates with any new folders found in the `images` directory.
-*   **Population Control**: Decide how many gnomelets you want roaming your screen at once.
+*   **Selection Mode**: Choose between **Random** (pick a set of characters and a total count) or **Per Character** (set an exact count from 0 to 20 for each character individually).
+*   **Gnomelet Characters**: Select characters or adjust per-character counts. The list automatically updates with any new folders found in the `images` directory.
 *   **Scale**: Adjust the size of the characters to fit your screen resolution or preference.
 *   **In Front of Maximized**: Choose whether gnomelets walk in front of your windows or behind them. Use **Partial** or **Disallow** for a "distraction-free" experience: Partial intelligently hides gnomelets only when a maximized (or full-screen) window is focused, while Disallow keeps them hidden behind maximized/full-screen windows.
 *   **Dock Support**: Explicitly select "Dash to Dock (Ubuntu Dock)", "Dash to Panel", or "None" to optimize interaction.
-*   **Allows Interaction**: Now you can enable/disable the ability to drag and drop gnomelets with your mouse!
+*   **Allow Interaction**: Enable/disable dragging and throwing gnomelets and Christmas trees with your mouse.
 *   **Jump Power**: Configure the vertical jump strength to make gnomelets hop higher or lower.
 *   **Spawn Offset from Top**: Customize the vertical offset from the top of the screen where gnomelets spawn.
+*   **Christmas & Santa**: Toggle Santa's gift-delivery behavior and choose how many mini Christmas trees spawn at once (1–6).
+*   **Snowfall**: Independently enable falling snow, customize snowfall intensity (10–200 flakes), toggle snow accumulation on windows/dock/bottom edge, and configure maximum snow layer thickness.
 
 ## Adding Custom Characters
 
@@ -44,7 +49,9 @@ Want to add your own character? It's easy!
     *   **4.png**: Idle frame.
     *   **5.png**: Jumping/Falling frame.
     *   **6.png - 7.png**: (Optional) Dragging animation frames. If missing, frames `1.png` and `3.png` are used.
-4.  Reload the extension or restart GNOME Shell. Your new character will appear in the settings dropdown!
+    *   **8.png - 9.png**: (Optional) Climbing animation frames (used by Santa).
+    *   **10.png**: (Optional) Gift-placing animation frame (used by Santa).
+4.  Reload the extension or restart GNOME Shell. Your new character will appear in the settings!
 
 ## Installation
 

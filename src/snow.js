@@ -925,6 +925,7 @@ export class SnowManager {
     destroy() {
         this._teardown();
         this._flakeIcon = null;
+        this._settings = null;
         this._enabled = false;
     }
 }
