@@ -13,12 +13,110 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
         const group = new Adw.PreferencesGroup();
         page.add(group);
 
+        // Character Selection Mode
+        const spawnModeRow = new Adw.ComboRow({
+            title: 'Selection Mode',
+            subtitle: 'Random mix or exact count per character',
+            model: new Gtk.StringList({
+                strings: ['Random', 'Per Character'],
+            }),
+        });
+
+        const spawnModes = ['random', 'per-character'];
+        const currentMode = settings.get_string('gnomelet-spawn-mode');
+        spawnModeRow.set_selected(currentMode === 'per-character' ? 1 : 0);
+        group.add(spawnModeRow);
+
         // Gnomelet Character Group
         const charExpander = new Adw.ExpanderRow({
             title: 'Gnomelet Characters',
             subtitle: 'Select which gnomelets to display',
         });
         group.add(charExpander);
+
+        // Gnomelet Count Row (only shown in 'random' mode)
+        const countRow = new Adw.ActionRow({ title: 'Number of Gnomelets' });
+        const countSpin = new Gtk.SpinButton({
+            adjustment: new Gtk.Adjustment({
+                lower: 1,
+                upper: 20,
+                step_increment: 1,
+            }),
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('gnomelet-count', countSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
+        countRow.add_suffix(countSpin);
+        group.add(countRow);
+
+        // Track per-character widgets so toggling mode updates UI cleanly
+        const charControls = [];
+
+        const readCharCounts = () => {
+            try {
+                return { ...settings.get_value('gnomelet-character-counts').deep_unpack() };
+            } catch (_e) {
+                return {};
+            }
+        };
+
+        const writeCharCounts = (counts) => {
+            settings.set_value('gnomelet-character-counts', new GLib.Variant('a{si}', counts));
+        };
+
+        const updateModeUI = () => {
+            const isPerChar = settings.get_string('gnomelet-spawn-mode') === 'per-character';
+            countRow.visible = !isPerChar;
+
+            for (const ctrl of charControls) {
+                ctrl.check.visible = !isPerChar;
+                ctrl.spin.visible = isPerChar;
+            }
+
+            if (isPerChar) {
+                const counts = readCharCounts();
+                const available = new Set(charControls.map(c => c.type));
+                let total = 0;
+                for (const [key, val] of Object.entries(counts)) {
+                    if (val > 0 && (available.size === 0 || available.has(key))) {
+                        total += val;
+                    }
+                }
+                charExpander.subtitle = `Set how many of each character to display (total: ${total})`;
+            } else {
+                charExpander.subtitle = 'Select which gnomelets to display';
+            }
+        };
+
+        spawnModeRow.connect('notify::selected', () => {
+            const idx = spawnModeRow.selected;
+            const mode = spawnModes[idx] || 'random';
+
+            // When switching to per-character for the first time with empty counts,
+            // pre-seed only currently existing selected characters with 1 each.
+            if (mode === 'per-character') {
+                const counts = readCharCounts();
+                const available = new Set(charControls.map(c => c.type));
+                const hasAny = Object.entries(counts).some(
+                    ([k, v]) => v > 0 && (available.size === 0 || available.has(k))
+                );
+                if (!hasAny) {
+                    let selected = settings.get_strv('gnomelet-type').filter(
+                        t => available.size === 0 || available.has(t)
+                    );
+                    if (selected.length === 0) selected = ['Santa'];
+                    for (const t of selected) {
+                        counts[t] = 1;
+                    }
+                    writeCharCounts(counts);
+                    for (const ctrl of charControls) {
+                        ctrl.spin.set_value(counts[ctrl.type] || 0);
+                    }
+                }
+            }
+
+            settings.set_string('gnomelet-spawn-mode', mode);
+            updateModeUI();
+        });
 
         // Dynamic listing of gnomelet types
         const file = Gio.File.new_for_uri(import.meta.url);
@@ -46,16 +144,13 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                 types.sort();
                 if (types.length === 0) types.push('Santa');
 
-                // Get currently selected types (array of strings)
                 let currentTypes = settings.get_strv('gnomelet-type');
-                // Handle case where migration from string might have left it empty or weird, though schema handles default.
-                // Let's assume it works or returns default.
-
-                // Ensure we have a set for easier lookup
                 let selectedSet = new Set(currentTypes);
+                let charCounts = readCharCounts();
 
                 types.forEach(type => {
                     const row = new Adw.ActionRow({ title: type });
+
                     const check = new Gtk.CheckButton({
                         active: selectedSet.has(type),
                         valign: Gtk.Align.CENTER,
@@ -71,25 +166,40 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                         settings.set_strv('gnomelet-type', [...current]);
                     });
 
+                    const spin = new Gtk.SpinButton({
+                        adjustment: new Gtk.Adjustment({
+                            lower: 0,
+                            upper: 20,
+                            step_increment: 1,
+                        }),
+                        value: charCounts[type] || 0,
+                        numeric: true,
+                        valign: Gtk.Align.CENTER,
+                    });
+
+                    spin.connect('value-changed', () => {
+                        const counts = readCharCounts();
+                        const val = spin.get_value_as_int();
+                        if (val > 0) {
+                            counts[type] = val;
+                        } else {
+                            delete counts[type];
+                        }
+                        writeCharCounts(counts);
+                        updateModeUI();
+                    });
+
                     row.add_suffix(check);
+                    row.add_suffix(spin);
                     charExpander.add_row(row);
+                    charControls.push({ type, check, spin });
                 });
+
+                updateModeUI();
             }
         );
 
-        // Gnomelet Count Row
-        const countRow = new Adw.ActionRow({ title: 'Number of Gnomelets' });
-        const countSpin = new Gtk.SpinButton({
-            adjustment: new Gtk.Adjustment({
-                lower: 1,
-                upper: 20,
-                step_increment: 1,
-            }),
-            valign: Gtk.Align.CENTER,
-        });
-        settings.bind('gnomelet-count', countSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
-        countRow.add_suffix(countSpin);
-        group.add(countRow);
+        updateModeUI();
 
         // Gnomelet Scale Row
         const scaleRow = new Adw.ActionRow({ title: 'Gnomelet Size (px)' });
@@ -231,6 +341,101 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
         settings.bind('show-indicator', indicatorSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
         indicatorRow.add_suffix(indicatorSwitch);
         group.add(indicatorRow);
+
+        // Christmas & Santa Group
+        const christmasGroup = new Adw.PreferencesGroup({
+            title: 'Christmas &amp; Santa',
+            description: 'Special holiday behavior when Santa is enabled',
+        });
+        page.add(christmasGroup);
+
+        const santaBehaviorRow = new Adw.ActionRow({
+            title: 'Santa Gift Delivery',
+            subtitle: 'Spawn mini Christmas trees for Santa to reach by jumping and climbing edges',
+        });
+        const santaBehaviorSwitch = new Gtk.Switch({
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('santa-christmas-behavior', santaBehaviorSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        santaBehaviorRow.add_suffix(santaBehaviorSwitch);
+        christmasGroup.add(santaBehaviorRow);
+
+        const treeCountRow = new Adw.ActionRow({
+            title: 'Number of Christmas Trees',
+            subtitle: 'How many mini trees appear at once when Santa is active',
+        });
+        const treeCountSpin = new Gtk.SpinButton({
+            adjustment: new Gtk.Adjustment({
+                lower: 1,
+                upper: 6,
+                step_increment: 1,
+            }),
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('christmas-tree-count', treeCountSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
+        treeCountRow.add_suffix(treeCountSpin);
+        christmasGroup.add(treeCountRow);
+
+        // Snowfall Group
+        const snowGroup = new Adw.PreferencesGroup({
+            title: 'Snowfall',
+            description: 'Optional falling snow and window-border snow accumulation',
+        });
+        page.add(snowGroup);
+
+        const snowEnabledRow = new Adw.ActionRow({
+            title: 'Enable Snowfall',
+            subtitle: 'Let snowflakes fall gently across your desktop',
+        });
+        const snowEnabledSwitch = new Gtk.Switch({
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('snow-enabled', snowEnabledSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        snowEnabledRow.add_suffix(snowEnabledSwitch);
+        snowGroup.add(snowEnabledRow);
+
+        const snowIntensityRow = new Adw.ActionRow({
+            title: 'Snowfall Intensity',
+            subtitle: 'Number of snowflakes falling on screen',
+        });
+        const snowIntensitySpin = new Gtk.SpinButton({
+            adjustment: new Gtk.Adjustment({
+                lower: 10,
+                upper: 200,
+                step_increment: 10,
+            }),
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('snow-intensity', snowIntensitySpin, 'value', Gio.SettingsBindFlags.DEFAULT);
+        snowIntensityRow.add_suffix(snowIntensitySpin);
+        snowGroup.add(snowIntensityRow);
+
+        const snowAccumulateRow = new Adw.ActionRow({
+            title: 'Accumulate Snow on Windows',
+            subtitle: 'Build up a snow layer along the top edges of open windows',
+        });
+        const snowAccumulateSwitch = new Gtk.Switch({
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('snow-accumulate', snowAccumulateSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        snowAccumulateRow.add_suffix(snowAccumulateSwitch);
+        snowGroup.add(snowAccumulateRow);
+
+        const snowMaxHeightRow = new Adw.ActionRow({
+            title: 'Max Snow Layer Height (px)',
+            subtitle: 'Maximum thickness of the snow layer on window tops',
+        });
+        const snowMaxHeightSpin = new Gtk.SpinButton({
+            adjustment: new Gtk.Adjustment({
+                lower: 4,
+                upper: 24,
+                step_increment: 2,
+            }),
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('snow-max-height', snowMaxHeightSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
+        snowMaxHeightRow.add_suffix(snowMaxHeightSpin);
+        snowGroup.add(snowMaxHeightRow);
 
         // Actions Group
         const actionsGroup = new Adw.PreferencesGroup({ title: 'Actions' });

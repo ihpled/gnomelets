@@ -7,6 +7,8 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { Gnomelet } from './gnomelet.js';
+import { SnowManager } from './snow.js';
+import { ChristmasPropsManager } from './christmasProps.js';
 import { isWindowMaximized, UPDATE_INTERVAL_MS } from './utils.js';
 
 /**
@@ -25,9 +27,17 @@ export const GnomeletManager = GObject.registerClass(
 
             // Resource cache: { [type: string]: { frames: GIcon[], w: int, h: int } }
             this._resources = {};
+            this._failedTypes = new Set();
             this._cacheFile = GLib.get_user_cache_dir() + '/gnomelets-state.json';
             this._pendingState = null;
             this._isPaused = !this._settings.get_boolean('is-enabled');
+            this._snowManager = null;
+            this._christmasProps = null;
+
+            // Cached hot-path settings to avoid per-tick GSettings reads
+            this._floorMode = this._settings.get_string('floor-z-order');
+            this._dockSupportMode = this._settings.get_string('dock-support');
+            this._santaBehaviorEnabled = this._settings.get_boolean('santa-christmas-behavior');
         }
 
         /**
@@ -63,21 +73,45 @@ export const GnomeletManager = GObject.registerClass(
             );
         }
 
+        _getPerCharacterCounts() {
+            try {
+                return this._settings.get_value('gnomelet-character-counts').deep_unpack();
+            } catch (_e) {
+                return {};
+            }
+        }
+
+        _getDesiredTypesList() {
+            const mode = this._settings.get_string('gnomelet-spawn-mode');
+            if (mode === 'per-character') {
+                const counts = this._getPerCharacterCounts();
+                return Object.entries(counts)
+                    .filter(([, count]) => count > 0)
+                    .map(([type]) => type);
+            }
+            let types = this._settings.get_strv('gnomelet-type');
+            if (!types || types.length === 0) types = ['Santa'];
+            return types;
+        }
+
         /**
          * Loads resources and spawns gnomelets.
          */
-        async _loadResourcesAndSpawn(hardReset = false) {
-            let types = this._settings.get_strv('gnomelet-type');
-            if (!types || types.length === 0) types = ['Santa'];
+        async _loadResourcesAndSpawn(hardReset = false, syncDiffOnly = false) {
+            let types = this._getDesiredTypesList();
 
             let loadedSomething = false;
 
             const loadType = async (typeName) => {
-                if (this._resources[typeName]) return; // Already loaded
+                if (this._resources[typeName] || this._failedTypes.has(typeName)) return; // Already loaded or missing
 
                 return new Promise((resolve) => {
                     this._resolveImageFolderAsync(typeName, async (typeDir) => {
-                        if (!typeDir) { resolve(); return; }
+                        if (!typeDir) {
+                            this._failedTypes.add(typeName);
+                            resolve();
+                            return;
+                        }
 
                         let frames = [];
                         let frameW = 0;
@@ -113,7 +147,7 @@ export const GnomeletManager = GObject.registerClass(
                         };
 
                         let promises = [];
-                        for (let i = 0; i < 8; i++) promises.push(loadFrame(i));
+                        for (let i = 0; i < 11; i++) promises.push(loadFrame(i));
 
                         let results = await Promise.all(promises);
                         for (let res of results) {
@@ -132,6 +166,8 @@ export const GnomeletManager = GObject.registerClass(
                         if (anySuccess && frameW > 0 && frameH > 0) {
                             this._resources[typeName] = { frames, w: frameW, h: frameH };
                             loadedSomething = true;
+                        } else {
+                            this._failedTypes.add(typeName);
                         }
                         resolve();
                     });
@@ -141,12 +177,17 @@ export const GnomeletManager = GObject.registerClass(
             // Load all selected types
             await Promise.all(types.map(t => loadType(t)));
 
-            if (hardReset) this._hardReset();
-            else this._spawnGnomelets(null);
+            if (syncDiffOnly) this._syncPerCharacterGnomelets();
+            else if (hardReset) this._hardReset(false);
+            else this._spawnGnomelets(null, false);
         }
 
         get isVisualizationEnabled() {
             return !this._isPaused;
+        }
+
+        get isSnowEnabled() {
+            return this._settings.get_boolean('snow-enabled');
         }
 
         /**
@@ -155,6 +196,26 @@ export const GnomeletManager = GObject.registerClass(
         toggleVisualization() {
             let current = this._settings.get_boolean('is-enabled');
             this._settings.set_boolean('is-enabled', !current);
+        }
+
+        /**
+         * Toggles snowfall independently from gnomelets.
+         */
+        toggleSnow() {
+            let current = this._settings.get_boolean('snow-enabled');
+            this._settings.set_boolean('snow-enabled', !current);
+        }
+
+        /**
+         * Keeps the main timer running whenever either gnomelets or snow are active.
+         */
+        _syncTimerState() {
+            const needTimer = !this._isPaused || (this._snowManager && this._snowManager.enabled);
+            if (needTimer) {
+                this._startTimer();
+            } else {
+                this._stopTimer();
+            }
         }
 
         /**
@@ -194,21 +255,34 @@ export const GnomeletManager = GObject.registerClass(
                     () => this._updateScale(), this);
             }
 
+            this._snowManager = new SnowManager(this._settings);
+            this._christmasProps = new ChristmasPropsManager(this._settings);
+            this._christmasProps.enable();
+
             // Async load: Start loading state asynchronously.
             // The gnomelets will spawn in the callback.
             this._loadStateAsync();
 
-            if (!this._isPaused) {
-                this._startTimer();
-            }
+            this._syncTimerState();
         }
 
         _onSettingsChanged(settings, key) {
             if (key === 'gnomelet-count') this._updateCount();
             else if (key === 'gnomelet-scale') this._updateScale();
             else if (key === 'gnomelet-type') {
-                // Trigger async load and reset
+                if (this._settings.get_string('gnomelet-spawn-mode') === 'random') {
+                    // Trigger async load and reset
+                    this._loadResourcesAndSpawn(true);
+                }
+                if (this._christmasProps) this._christmasProps.syncState();
+            } else if (key === 'gnomelet-spawn-mode') {
                 this._loadResourcesAndSpawn(true);
+                if (this._christmasProps) this._christmasProps.syncState();
+            } else if (key === 'gnomelet-character-counts') {
+                if (this._settings.get_string('gnomelet-spawn-mode') === 'per-character') {
+                    this._loadResourcesAndSpawn(false, true);
+                }
+                if (this._christmasProps) this._christmasProps.syncState();
             } else if (key === 'reset-trigger') {
                 this._hardReset();
             } else if (key === 'is-enabled') {
@@ -217,6 +291,19 @@ export const GnomeletManager = GObject.registerClass(
                 this._updateInteractions();
             } else if (key === 'jump-power') {
                 this._updateJumpPower();
+            } else if (key === 'snow-enabled' || key === 'snow-intensity' ||
+                       key === 'snow-accumulate' || key === 'snow-max-height') {
+                if (this._snowManager) {
+                    this._snowManager.syncSettings();
+                    this._syncTimerState();
+                }
+            } else if (key === 'santa-christmas-behavior' || key === 'christmas-tree-count') {
+                this._santaBehaviorEnabled = this._settings.get_boolean('santa-christmas-behavior');
+                if (this._christmasProps) this._christmasProps.syncState();
+            } else if (key === 'floor-z-order') {
+                this._floorMode = this._settings.get_string('floor-z-order');
+            } else if (key === 'dock-support') {
+                this._dockSupportMode = this._settings.get_string('dock-support');
             }
         }
 
@@ -240,7 +327,16 @@ export const GnomeletManager = GObject.registerClass(
 
             this._settings.disconnectObject(this);
             this._destroyGnomelets();
+            if (this._christmasProps) {
+                this._christmasProps.destroy();
+                this._christmasProps = null;
+            }
+            if (this._snowManager) {
+                this._snowManager.destroy();
+                this._snowManager = null;
+            }
             this._resources = {};
+            this._failedTypes.clear();
         }
 
         /**
@@ -284,6 +380,9 @@ export const GnomeletManager = GObject.registerClass(
             for (let p of this._gnomelets) {
                 p.updateScale();
             }
+            if (this._christmasProps) {
+                this._christmasProps.updateScale();
+            }
         }
 
         _updateJumpPower() {
@@ -292,14 +391,16 @@ export const GnomeletManager = GObject.registerClass(
             }
         }
 
-        _hardReset() {
+        _hardReset(allowReload = true) {
             this._destroyGnomelets();
             try {
                 let f = Gio.File.new_for_path(this._cacheFile);
                 // This delete is synchronous but very fast and rare (user triggered).
                 if (f.query_exists(null)) f.delete(null);
             } catch (e) { }
-            this._spawnGnomelets(null);
+            this._spawnGnomelets(null, allowReload);
+            if (this._christmasProps) this._christmasProps.reset();
+            if (this._snowManager) this._snowManager.clearAccumulation();
         }
 
         /**
@@ -326,10 +427,14 @@ export const GnomeletManager = GObject.registerClass(
         }
 
         /**
-         * Adds or removes characters based on settings count.
+         * Adds or removes characters based on settings count (random mode).
          */
         _updateCount() {
             if (this._isPaused) return;
+            if (this._settings.get_string('gnomelet-spawn-mode') === 'per-character') {
+                this._syncPerCharacterGnomelets();
+                return;
+            }
             let count = this._settings.get_int('gnomelet-count');
             let current = this._gnomelets.length;
 
@@ -349,26 +454,121 @@ export const GnomeletManager = GObject.registerClass(
             }
         }
 
-        _spawnGnomelets(savedState) {
+        /**
+         * Live-diffs active gnomelets to match exact per-character counts without
+         * disturbing untouched characters.
+         */
+        _syncPerCharacterGnomelets() {
             if (this._isPaused) return;
             if (!this._cancellable || this._cancellable.is_cancelled()) return;
+
+            const desiredCounts = this._getPerCharacterCounts();
+            const currentByType = new Map();
+            for (const p of this._gnomelets) {
+                if (!currentByType.has(p._typeName)) currentByType.set(p._typeName, []);
+                currentByType.get(p._typeName).push(p);
+            }
+
+            // 1. Remove excess gnomelets (including types no longer desired)
+            const toRemove = new Set();
+            for (const [type, list] of currentByType.entries()) {
+                const desired = Math.max(0, desiredCounts[type] || 0);
+                if (list.length > desired) {
+                    const excess = list.length - desired;
+                    for (let i = 0; i < excess; i++) {
+                        const victim = list.pop();
+                        victim.destroy();
+                        toRemove.add(victim);
+                    }
+                }
+            }
+            if (toRemove.size > 0) {
+                this._gnomelets = this._gnomelets.filter(p => !toRemove.has(p));
+            }
+
+            // 2. Spawn missing gnomelets for each desired type
+            const provider = (t) => this._pickResource(t);
+            for (const [type, desiredRaw] of Object.entries(desiredCounts)) {
+                const desired = Math.max(0, Math.min(20, desiredRaw || 0));
+                const existingCount = (currentByType.get(type) || []).length;
+                if (desired > existingCount) {
+                    const res = this._pickResource(type);
+                    if (!res) continue;
+                    for (let i = 0; i < (desired - existingCount); i++) {
+                        this._gnomelets.push(
+                            new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider)
+                        );
+                    }
+                }
+            }
+        }
+
+        _spawnGnomelets(savedState, allowReload = true) {
+            if (this._isPaused) return;
+            if (!this._cancellable || this._cancellable.is_cancelled()) return;
+
+            const mode = this._settings.get_string('gnomelet-spawn-mode');
+            const stateToUse = savedState || this._pendingState;
+            this._pendingState = null;
+
+            const provider = (t) => this._pickResource(t);
+
+            if (mode === 'per-character') {
+                const desiredCounts = this._getPerCharacterCounts();
+                const desiredTypes = [];
+                for (const [type, rawCount] of Object.entries(desiredCounts)) {
+                    const c = Math.max(0, Math.min(20, rawCount || 0));
+                    for (let i = 0; i < c; i++) desiredTypes.push(type);
+                }
+
+                if (this._gnomelets.length > 0) this._destroyGnomelets();
+                if (desiredTypes.length === 0) return;
+
+                // Only trigger async load for types not yet loaded AND not known-missing
+                const needsLoad = allowReload &&
+                    desiredTypes.some(t => !this._resources[t] && !this._failedTypes.has(t));
+                if (needsLoad) {
+                    this._pendingState = stateToUse;
+                    this._loadResourcesAndSpawn(false);
+                    return;
+                }
+
+                // Match saved states by character type so positions persist cleanly
+                const savedPool = new Map();
+                if (Array.isArray(stateToUse)) {
+                    for (const entry of stateToUse) {
+                        if (!entry || !entry.type) continue;
+                        if (!savedPool.has(entry.type)) savedPool.set(entry.type, []);
+                        savedPool.get(entry.type).push(entry);
+                    }
+                }
+
+                for (const type of desiredTypes) {
+                    const instanceRes = this._pickResource(type);
+                    if (!instanceRes) continue;
+                    const p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider);
+                    const savedList = savedPool.get(type);
+                    if (savedList && savedList.length > 0) {
+                        p.deserialize(savedList.shift());
+                    }
+                    this._gnomelets.push(p);
+                }
+                return;
+            }
 
             let count = this._settings.get_int('gnomelet-count');
 
             // Ensure we have at least one resource loaded
             let res = this._pickResource();
             if (!res) {
-                this._loadResourcesAndSpawn(false);
+                if (allowReload) {
+                    this._pendingState = stateToUse;
+                    this._loadResourcesAndSpawn(false);
+                }
                 return;
             }
 
             if (this._gnomelets.length > 0) this._destroyGnomelets();
-
-            let stateToUse = savedState || this._pendingState;
-            this._pendingState = null;
-
-            // Shared provider reference
-            let provider = (t) => this._pickResource(t);
 
             for (let i = 0; i < count; i++) {
                 // Priority: Saved Type -> Random
@@ -410,7 +610,7 @@ export const GnomeletManager = GObject.registerClass(
 
                 // --- 1. Dash to Dock Support ---
                 if (dockSupportMode === 'dash-to-dock' && child.constructor?.name === 'DashToDock') {
-                    dockContainer = child;
+                    if (!dockContainer) dockContainer = child;
                     if (allowDock) {
                         // DashSlideContainer is the main non-transparent container for the dock
                         if (child.last_child?.constructor?.name === 'DashSlideContainer') {
@@ -423,12 +623,11 @@ export const GnomeletManager = GObject.registerClass(
                                     width: Math.floor(w),
                                     height: Math.floor(h)
                                 };
-                                dockWindows.push({ rect, actor: child.last_child, isDock: true });
+                                dockWindows.push({ rect, actor: child.last_child, dockContainer: child, isDock: true });
                             }
                         }
                     }
-                    // Prefer Dash to Dock if found
-                    break;
+                    continue;
                 }
 
                 // --- 2. Dash to Panel Support ---
@@ -436,7 +635,7 @@ export const GnomeletManager = GObject.registerClass(
                     let isDashToPanel = child.first_child?.first_child?.style_class?.startsWith('dashtopanelPanel');
 
                     if (isDashToPanel) {
-                        dockContainer = child; // The container in uiGroup is the reference for Z-Order
+                        if (!dockContainer) dockContainer = child; // The container in uiGroup is the reference for Z-Order
                         let panelActor = child.first_child?.first_child;
                         if (allowDock && panelActor) {
                             let [x, y] = panelActor.get_transformed_position();
@@ -448,10 +647,10 @@ export const GnomeletManager = GObject.registerClass(
                                     width: Math.floor(w),
                                     height: Math.floor(h)
                                 };
-                                dockWindows.push({ rect, actor: panelActor, isDock: true });
+                                dockWindows.push({ rect, actor: panelActor, dockContainer: child, isDock: true });
                             }
                         }
-                        break;
+                        continue;
                     }
                 }
             }
@@ -464,10 +663,69 @@ export const GnomeletManager = GObject.registerClass(
          */
         _tick() {
             try {
+                // Skip heavy desktop updates while Overview or Lock Screen is active
+                if (Main.overview.visible || Main.sessionMode.isLocked) {
+                    if (this._snowManager && this._snowManager.enabled) {
+                        this._snowManager.update(this._windows, false, null);
+                    }
+                    return;
+                }
+
                 this._windows = [];
                 let actors = global.window_group.get_children();
                 let focusWindow = global.display.focus_window;
-                let floorMode = this._settings.get_string('floor-z-order');
+                let floorMode = this._floorMode;
+
+                // Helper to identify non-surface / invisible desktop overlay windows (e.g. DING / gtk4-ding)
+                const isExcludedOverlayWindow = (w) => {
+                    if (!w) return true;
+                    if (typeof w.is_override_redirect === 'function' && w.is_override_redirect()) {
+                        return true;
+                    }
+
+                    // Exclude legacy rastersoft DING
+                    const objPath = w.gtk_application_object_path || '';
+                    if (objPath === '/com/rastersoft/ding') {
+                        return true;
+                    }
+
+                    const winType = w.get_window_type();
+                    // Allow normal windows, dialogs, utilities, and small desktop widgets,
+                    // but exclude docks, menus, tooltips, notifications, splashscreens, etc.
+                    const allowedTypes = [
+                        Meta.WindowType.NORMAL,
+                        Meta.WindowType.DIALOG,
+                        Meta.WindowType.MODAL_DIALOG,
+                        Meta.WindowType.UTILITY,
+                        Meta.WindowType.DESKTOP,
+                    ];
+                    if (!allowedTypes.includes(winType)) {
+                        return true;
+                    }
+
+                    // Exclude full-monitor desktop icon canvas (e.g. gtk4-ding 'com.desktop.ding'
+                    // or any Meta.WindowType.DESKTOP spanning the monitor workarea), while still
+                    // allowing compact desktop widgets!
+                    const appId = (typeof w.get_gtk_application_id === 'function')
+                        ? (w.get_gtk_application_id() || '')
+                        : '';
+                    const isDesktopCanvasCandidate = (winType === Meta.WindowType.DESKTOP) ||
+                        (appId === 'com.desktop.ding') ||
+                        (objPath === '/com/desktop/ding');
+
+                    if (isDesktopCanvasCandidate) {
+                        const r = w.get_frame_rect();
+                        const monIdx = w.get_monitor();
+                        const mon = (monIdx >= 0 && Main.layoutManager.monitors[monIdx])
+                            ? Main.layoutManager.monitors[monIdx]
+                            : Main.layoutManager.primaryMonitor;
+                        if (mon && r.width >= mon.width * 0.80 && r.height >= mon.height * 0.75) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                };
 
                 // Helper to check maximization
                 const isMax = (w) => {
@@ -475,8 +733,7 @@ export const GnomeletManager = GObject.registerClass(
                         return false;
                     }
 
-                    // Exclude Desktop Icons NG (DING) invisible window
-                    if (w.gtk_application_object_path === '/com/rastersoft/ding') {
+                    if (isExcludedOverlayWindow(w)) {
                         return false;
                     }
 
@@ -558,13 +815,13 @@ export const GnomeletManager = GObject.registerClass(
                     let actor = actors[i];
                     if (!actor.visible || !actor.meta_window) continue;
 
-                    // Exclude DING from collision surfaces
-                    if (actor.meta_window.gtk_application_object_path === '/com/rastersoft/ding') continue;
+                    // Exclude invisible desktop overlays (DING / gtk4-ding canvas) and non-surface windows
+                    if (isExcludedOverlayWindow(actor.meta_window)) continue;
 
                     if (actor.meta_window.minimized || isMax(actor.meta_window)) continue;
 
                     let rect = actor.meta_window.get_frame_rect();
-                    this._windows.push({ rect, actor });
+                    this._windows.push({ rect, actor, metaWindow: actor.meta_window });
                 }
 
                 // 4. Find Docks (Dash to Dock / Dash to Panel)
@@ -583,14 +840,66 @@ export const GnomeletManager = GObject.registerClass(
                     }
                 }
 
-                let dockSupportMode = this._settings.get_string('dock-support');
+                let dockSupportMode = this._dockSupportMode;
                 // Use the new modular scanner
                 let { dockContainer, dockWindows } = this._scanForDocks(allowDock, dockSupportMode);
                 if (dockWindows.length > 0) {
                     this._windows.push(...dockWindows);
                 }
 
-                for (let p of this._gnomelets) p.update(this._windows, forceBackground, dockContainer);
+                if (!this._isPaused) {
+                    if (this._christmasProps) {
+                        this._christmasProps.update(this._windows, forceBackground, dockContainer);
+                    }
+
+                    const activeTrees = this._christmasProps ? this._christmasProps.getActiveTargetTrees() : [];
+                    const targetClaims = new Map();
+                    for (let p of this._gnomelets) {
+                        const target = p._santaAI?.targetTree;
+                        if (target) {
+                            targetClaims.set(target, (targetClaims.get(target) || 0) + 1);
+                        }
+                    }
+
+                    const christmasContext = {
+                        enabled: this._santaBehaviorEnabled,
+                        trees: activeTrees,
+                        targetClaims,
+                        landingVersion: this._christmasProps ? this._christmasProps.landingVersion : 0,
+                    };
+
+                    for (let p of this._gnomelets) {
+                        p.update(this._windows, forceBackground, dockContainer, christmasContext);
+                    }
+
+                    // Ensure window stacking order: window -> snowCap -> tree -> gifts -> gnomelets
+                    if (this._christmasProps) {
+                        this._christmasProps.restackWindowLayers();
+                    }
+                }
+
+                if (this._snowManager && this._snowManager.enabled) {
+                    // Track monitors whose topmost visible normal window is maximized
+                    const maximizedMonitors = new Set();
+                    const seenMonitors = new Set();
+                    for (let i = actors.length - 1; i >= 0; i--) {
+                        const a = actors[i];
+                        const w = a.meta_window;
+                        if (!a.visible || !w || w.minimized || isExcludedOverlayWindow(w)) continue;
+                        if (w.get_window_type() !== Meta.WindowType.NORMAL) continue;
+                        const mIdx = w.get_monitor();
+                        if (mIdx < 0 || seenMonitors.has(mIdx)) continue;
+                        seenMonitors.add(mIdx);
+                        if (isMax(w)) {
+                            maximizedMonitors.add(mIdx);
+                        }
+                    }
+                    if (focusedIsMaximized && focusWindow) {
+                        const fm = focusWindow.get_monitor();
+                        if (fm >= 0) maximizedMonitors.add(fm);
+                    }
+                    this._snowManager.update(this._windows, forceBackground, dockContainer, maximizedMonitors);
+                }
             } catch (e) {
                 console.error(e);
             }
@@ -599,6 +908,9 @@ export const GnomeletManager = GObject.registerClass(
         _updateInteractions() {
             for (let p of this._gnomelets) {
                 p._updateInteraction();
+            }
+            if (this._christmasProps) {
+                this._christmasProps.updateInteractions();
             }
         }
 
@@ -610,13 +922,14 @@ export const GnomeletManager = GObject.registerClass(
             this._isPaused = !enabled;
 
             if (this._isPaused) {
-                this._stopTimer();
                 this._destroyGnomelets();
+                if (this._christmasProps) this._christmasProps.syncState();
             } else {
-                this._startTimer();
                 // If we have pending state (e.g. from initial load), it will be used.
                 // Otherwise, normal spawn.
                 this._spawnGnomelets(null);
+                if (this._christmasProps) this._christmasProps.syncState();
             }
+            this._syncTimerState();
         }
     });

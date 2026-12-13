@@ -23,10 +23,14 @@ zip -r "$ZIP_NAME" extension.js \
     prefs.js \
     schemas/org.gnome.shell.extensions.gnomelets.gschema.xml \
     images/ \
+    assets/ \
     manager.js \
     gnomelet.js \
     indicator.js \
-    utils.js
+    utils.js \
+    snow.js \
+    christmasProps.js \
+    santaAI.js
 
 # Add README.md from root
 echo "📄 Adding README.md..."

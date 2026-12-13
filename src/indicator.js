@@ -26,6 +26,8 @@ export const GnomeletIndicator = GObject.registerClass(
             this._extension._settings.connectObject('changed', (settings, key) => {
                 if (key === 'is-enabled') {
                     this._updateToggleLabel();
+                } else if (key === 'snow-enabled') {
+                    this._updateSnowToggleLabel();
                 }
             }, this);
 
@@ -43,6 +45,13 @@ export const GnomeletIndicator = GObject.registerClass(
             }, this);
             this.menu.addMenuItem(this.toggleItem);
 
+            // Item: Toggle Snowfall
+            this.snowToggleItem = new PopupMenu.PopupMenuItem('');
+            this.snowToggleItem.connectObject('activate', () => {
+                this._manager.toggleSnow();
+            }, this);
+            this.menu.addMenuItem(this.snowToggleItem);
+
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
             // Item: Settings
@@ -53,6 +62,7 @@ export const GnomeletIndicator = GObject.registerClass(
             this.menu.addMenuItem(this.settingsItem);
 
             this._updateToggleLabel();
+            this._updateSnowToggleLabel();
         }
 
         _updateToggleLabel() {
@@ -60,6 +70,14 @@ export const GnomeletIndicator = GObject.registerClass(
                 this.toggleItem.label.text = 'Disable Gnomelets';
             } else {
                 this.toggleItem.label.text = 'Enable Gnomelets';
+            }
+        }
+
+        _updateSnowToggleLabel() {
+            if (this._manager.isSnowEnabled) {
+                this.snowToggleItem.label.text = 'Disable Snowfall';
+            } else {
+                this.snowToggleItem.label.text = 'Enable Snowfall';
             }
         }
 

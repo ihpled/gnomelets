@@ -7,7 +7,7 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 SRC_DIR="$PROJECT_ROOT/src"
 
-FILES_TO_INSTALL="extension.js prefs.js metadata.json schemas images manager.js gnomelet.js indicator.js utils.js"
+FILES_TO_INSTALL="extension.js prefs.js metadata.json schemas images assets manager.js gnomelet.js indicator.js utils.js snow.js christmasProps.js santaAI.js"
 ZIP_MODE=false
 
 # Check for --zip argument
@@ -46,7 +46,14 @@ else
     echo "📦 Copying files to $INSTALL_DIR..."
     cp -r $FILES_TO_INSTALL "$INSTALL_DIR"
 
-    # 4. Success message
+    # 4. Remove any pending online update that would overwrite this local build on next login
+    PENDING_UPDATE_DIR="$HOME/.local/share/gnome-shell/extension-updates/$UUID"
+    if [ -d "$PENDING_UPDATE_DIR" ]; then
+        echo "🧹 Removing pending online update at $PENDING_UPDATE_DIR..."
+        rm -rf "$PENDING_UPDATE_DIR"
+    fi
+
+    # 5. Success message
     echo "✅ Installation complete!"
     echo "🔄 Please restart GNOME Shell (Alt+F2, then 'r' on X11, or Log Out/In on Wayland) to see changes."
 fi

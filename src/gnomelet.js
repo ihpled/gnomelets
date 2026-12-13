@@ -10,8 +10,13 @@ import {
     GRAVITY,
     WALK_SPEED,
     isWindowMaximized,
+    shouldUseBackgroundLayer,
+    keepBelowTopPanel,
+    setChildAboveSiblingSafe,
+    setChildBelowSiblingSafe,
     UPDATE_INTERVAL_MS
 } from './utils.js';
+import { SantaAI } from './santaAI.js';
 
 /**
  * Gnomelet Class
@@ -37,6 +42,8 @@ export const Gnomelet = GObject.registerClass(
             this._animationTimer = 0; // Counter for animation timing
             this._savedFacing = Math.random() > 0.5; // Initial Direction
             this._idleTimer = 0; // Countdown for how long to stay idle
+            this._lastLandedWindow = null;
+            this._santaAI = new SantaAI(this);
 
             // --- Configurable Dimensions ---
             this._frameWidth = frameWidth;
@@ -49,6 +56,8 @@ export const Gnomelet = GObject.registerClass(
             // Calculate initial dimensions accounting for interface scale
             let iconSize = this._updateDimensions();
 
+            this._santaAI.clearTransientState();
+            this._lastLandedWindow = null;
             this._randomizeStartPos();
 
             // --- Actor Setup (St.Icon) ---
@@ -172,6 +181,8 @@ export const Gnomelet = GObject.registerClass(
         }
 
         _onDragBegin() {
+            this._santaAI.onDragged();
+            this._lastLandedWindow = null;
             this._state = State.DRAGGING;
             this._vx = 0;
             this._vy = 0;
@@ -251,6 +262,7 @@ export const Gnomelet = GObject.registerClass(
             this._icon.scale_x = this.facingRight ? 1 : -1;
 
             this._state = State.FALLING;
+            this._santaAI.onDragged();
 
             // Calculate and apply momentum from drag
             const momentum = this._calculateMomentum();
@@ -320,13 +332,18 @@ export const Gnomelet = GObject.registerClass(
          * Serializes the state for persistence
          */
         serialize() {
+            // Never persist transient climb/gift states without live window/tree handles
+            let persistState = this._state;
+            if (persistState === State.CLIMBING || persistState === State.PLACING_GIFT) {
+                persistState = State.FALLING;
+            }
             return {
                 type: this._typeName,
                 x: this._x,
                 y: this._y,
                 vx: this._vx,
                 vy: this._vy,
-                state: this._state,
+                state: persistState,
                 facing: this._savedFacing,
                 idleTimer: this._idleTimer
             };
@@ -355,7 +372,11 @@ export const Gnomelet = GObject.registerClass(
             if (data.y !== undefined) this._y = data.y;
             if (data.vx !== undefined) this._vx = data.vx;
             if (data.vy !== undefined) this._vy = data.vy;
-            if (data.state !== undefined) this._state = data.state;
+            if (data.state !== undefined) {
+                this._state = (data.state === State.CLIMBING || data.state === State.PLACING_GIFT)
+                    ? State.FALLING
+                    : data.state;
+            }
             if (data.facing !== undefined) this._savedFacing = data.facing;
             if (data.idleTimer !== undefined) this._idleTimer = data.idleTimer;
 
@@ -366,11 +387,22 @@ export const Gnomelet = GObject.registerClass(
         /**
          * Main update loop for the gnomelet.
          */
-        update(windows, forceBackground, dockContainer) {
+        update(windows, forceBackground, dockContainer, christmasContext = null) {
             if (!this.actor) return; // Guard against updates after destruction
             if (this._state === State.DRAGGING) {
                 this._updateAnimation();
                 return;
+            }
+
+            // Santa Christmas special states (placing gift / climbing edges)
+            if (this._state === State.PLACING_GIFT) {
+                if (this._santaAI.updatePlacingGift(windows, forceBackground, dockContainer)) {
+                    return;
+                }
+            } else if (this._state === State.CLIMBING) {
+                if (this._santaAI.updateClimbing(windows, forceBackground, dockContainer, christmasContext)) {
+                    return;
+                }
             }
 
             // Physics (Gravity)
@@ -413,6 +445,13 @@ export const Gnomelet = GObject.registerClass(
             if (this._y < currentMonitor.y) {
                 this._y = currentMonitor.y;
                 this._vy = 0;
+            }
+
+            // Santa monitor edge climbing check (before bouncing or respawning off edge)
+            if (this._santaAI.tryMonitorEdgeClimb(currentMonitor, christmasContext)) {
+                this._updateAnimation();
+                this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
+                return;
             }
 
             // --- Logic: Reposition if walking off floor ---
@@ -470,85 +509,66 @@ export const Gnomelet = GObject.registerClass(
 
             // --- Z-Ordering / Layering Logic ---
             if (landedOnWindow && !landedOnWindow.isDock) {
-                // If on a window, it must be in the same group to be ordered relative to it
-                let parent = this.actor.get_parent();
-                if (parent !== global.window_group) {
-                    if (parent === Main.layoutManager.uiGroup) {
-                        Main.layoutManager.removeChrome(this.actor);
-                    } else if (parent) {
-                        parent.remove_child(this.actor);
-                    }
-                    global.window_group.add_child(this.actor);
-                }
-
-                global.window_group.set_child_above_sibling(this.actor, landedOnWindow.actor);
-
-            } else {
-                // If on the floor, apply calculated Z-order preference (passed from Manager)
-                let parent = this.actor.get_parent();
-
-                if (!forceBackground) {
-                    if (parent !== Main.layoutManager.uiGroup) {
-                        if (parent) parent.remove_child(this.actor);
-                        Main.layoutManager.addChrome(this.actor);
-                    }
-
-                    // Handle Dash-to-Dock Z-Order
-                    // Only reorder if the dock is actually a sibling in uiGroup
-                    if (dockContainer && this.actor.get_parent() === Main.layoutManager.uiGroup &&
-                        dockContainer.get_parent() === Main.layoutManager.uiGroup) {
-
-                        let dockOrder = this._settings.get_boolean('dock-z-order');
-                        if (dockOrder) {
-                            // In Front of Dash to Dock
-                            Main.layoutManager.uiGroup.set_child_above_sibling(this.actor, dockContainer);
-                        } else {
-                            // Default: Behind Dash to Dock
-                            Main.layoutManager.uiGroup.set_child_below_sibling(this.actor, dockContainer);
-                        }
-                    }
+                this._setLayerAboveWindow(landedOnWindow.actor);
+            } else if (!onGround && this._lastLandedWindow && !this._lastLandedWindow.isDock) {
+                // While airborne after jumping/falling from a window, keep that window's Z-layer
+                // so the gnomelet passes behind foreground windows unless it lands on one.
+                const originWin = windows.find(
+                    w => !w.isDock && w.metaWindow === this._lastLandedWindow.metaWindow
+                );
+                if (originWin && originWin.actor && originWin.actor.get_parent() === global.window_group) {
+                    this._setLayerAboveWindow(originWin.actor);
                 } else {
-                    // Background Group
-                    let bgGroup = Main.layoutManager._backgroundGroup;
-                    if (bgGroup && parent !== bgGroup) {
-                        if (parent === Main.layoutManager.uiGroup) {
-                            Main.layoutManager.removeChrome(this.actor);
-                        } else if (parent) {
-                            parent.remove_child(this.actor);
-                        }
-                        bgGroup.add_child(this.actor);
-                    }
+                    this._lastLandedWindow = null;
+                    this._setFloorLayer(forceBackground, dockContainer);
                 }
+            } else {
+                this._setFloorLayer(forceBackground, dockContainer);
             }
 
             // --- State Machine Transitions ---
             if (onGround) {
+                this._lastLandedWindow = landedOnWindow;
                 // On ground
                 if (this._state === State.FALLING || this._state === State.JUMPING) {
                     this._vy = 0;
+                    this._santaAI.onLanded(landedOnWindow);
                     this._pickNewAction();
                 }
             } else {
                 // Not on ground
                 if (this._state !== State.JUMPING) {
                     // Logic: If we were walking and now we are not on ground, we are walking off an edge.
-                    let jumped = false;
+                    let handled = false;
                     if (this._state === State.WALKING) {
-                        // "Jump for falling": Chance to jump when reaching the edge
-                        if (Math.random() < 0.5) {
+                        handled = this._santaAI.handleEdgeReached(
+                            windows, this._lastLandedWindow, currentMonitor, christmasContext
+                        );
+                        if (!handled && Math.random() < 0.5) {
                             this._performJump();
-                            jumped = true;
+                            handled = true;
                         }
                     }
 
-                    if (!jumped) {
+                    if (!handled) {
                         this._state = State.FALLING;
                     }
+                }
+
+                // Mid-air edge grab for Santa climbing toward a tree
+                if ((this._state === State.FALLING || this._state === State.JUMPING) &&
+                    this._santaAI.tryMidAirEdgeGrab(windows, currentMonitor, christmasContext)) {
+                    this._updateAnimation();
+                    this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
+                    return;
                 }
             }
 
             // --- AI Behavior ---
-            if (this._state === State.WALKING) {
+            const santaControlled = onGround &&
+                this._santaAI.updateGroundedAI(windows, landedOnWindow, currentMonitor, christmasContext);
+
+            if (!santaControlled && this._state === State.WALKING) {
                 this._idleTimer = 0;
                 // Chance to stop walking
                 if (Math.random() < 0.02) {
@@ -603,7 +623,7 @@ export const Gnomelet = GObject.registerClass(
                     }
                 }
 
-            } else if (this._state === State.IDLE) {
+            } else if (!santaControlled && this._state === State.IDLE) {
                 this._vx = 0;
                 this._idleTimer--;
                 if (this._idleTimer <= 0) {
@@ -616,31 +636,65 @@ export const Gnomelet = GObject.registerClass(
         }
 
         /**
+         * Places the gnomelet inside global.window_group directly above a target window actor.
+         */
+        _setLayerAboveWindow(windowActor) {
+            let parent = this.actor.get_parent();
+            if (parent !== global.window_group) {
+                if (parent === Main.layoutManager.uiGroup) {
+                    Main.layoutManager.removeChrome(this.actor);
+                } else if (parent) {
+                    parent.remove_child(this.actor);
+                }
+                global.window_group.add_child(this.actor);
+            }
+            if (windowActor && windowActor.get_parent() === global.window_group) {
+                setChildAboveSiblingSafe(global.window_group, this.actor, windowActor);
+            }
+        }
+
+        /**
+         * Places the gnomelet in uiGroup or backgroundGroup respecting floor/dock Z-order.
+         */
+        _setFloorLayer(forceBackground, dockContainer) {
+            let parent = this.actor.get_parent();
+
+            if (!forceBackground) {
+                if (parent !== Main.layoutManager.uiGroup) {
+                    if (parent) parent.remove_child(this.actor);
+                    Main.layoutManager.addChrome(this.actor);
+                }
+                keepBelowTopPanel(this.actor);
+
+                // Handle Dash-to-Dock Z-Order
+                if (dockContainer && this.actor.get_parent() === Main.layoutManager.uiGroup &&
+                    dockContainer.get_parent() === Main.layoutManager.uiGroup) {
+
+                    let dockOrder = this._settings.get_boolean('dock-z-order');
+                    if (dockOrder) {
+                        setChildAboveSiblingSafe(Main.layoutManager.uiGroup, this.actor, dockContainer);
+                    } else {
+                        setChildBelowSiblingSafe(Main.layoutManager.uiGroup, this.actor, dockContainer);
+                    }
+                }
+            } else {
+                let bgGroup = Main.layoutManager._backgroundGroup;
+                if (bgGroup && parent !== bgGroup) {
+                    if (parent === Main.layoutManager.uiGroup) {
+                        Main.layoutManager.removeChrome(this.actor);
+                    } else if (parent) {
+                        parent.remove_child(this.actor);
+                    }
+                    bgGroup.add_child(this.actor);
+                }
+            }
+        }
+
+        /**
          * Determines if the gnomelet should be in the background layer.
          */
         _isBackgroundMode() {
-            let floorMode = this._settings.get_string('floor-z-order');
-            if (floorMode === 'allow') return false;
-
-            let focusWindow = global.display.focus_window;
-            let focusedIsMaximized = focusWindow && isWindowMaximized(focusWindow);
-
-            if (floorMode === 'partial') {
-                return focusedIsMaximized;
-            }
-
-            // Disallow logic: Background if ANY visible window is maximized
-            if (focusedIsMaximized) return true;
-
-            let actors = global.window_group.get_children();
-            for (let actor of actors) {
-                if (actor.visible && actor.meta_window && !actor.meta_window.minimized &&
-                    actor.meta_window.get_window_type() === Meta.WindowType.NORMAL &&
-                    isWindowMaximized(actor.meta_window)) {
-                    return true;
-                }
-            }
-            return false;
+            return shouldUseBackgroundLayer(this._settings);
         }
 
         /**
@@ -665,6 +719,7 @@ export const Gnomelet = GObject.registerClass(
                     if (parent) parent.remove_child(this.actor);
                     Main.layoutManager.addChrome(this.actor);
                 }
+                keepBelowTopPanel(this.actor);
             }
         }
 
@@ -690,9 +745,10 @@ export const Gnomelet = GObject.registerClass(
          * Resets the character to the top.
          */
         _respawn() {
-            // Pick new type/identity on respawn
+            // In 'per-character' mode keep the same identity; in 'random' mode pick a random selected type
             if (this._resourceProvider) {
-                let res = this._resourceProvider(); // Pick random
+                const keepType = this._settings.get_string('gnomelet-spawn-mode') === 'per-character';
+                let res = keepType ? this._resourceProvider(this._typeName) : this._resourceProvider();
                 if (res) {
                     this._typeName = res.type;
                     this._frameImages = res.frames;
@@ -702,6 +758,8 @@ export const Gnomelet = GObject.registerClass(
                 }
             }
 
+            this._santaAI.onDragged();
+            this._lastLandedWindow = null;
             this._randomizeStartPos();
             this._vx = 0;
             this._vy = 0;
@@ -764,6 +822,15 @@ export const Gnomelet = GObject.registerClass(
                     let dragSpeed = 8;
                     let dIdx = Math.floor(this._animationTimer / dragSpeed) % dragFrames.length;
                     frameIndex = dragFrames[dIdx];
+                    break;
+                case State.CLIMBING:
+                    let climbFrames = (this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3];
+                    let climbSpeed = 5;
+                    let cIdx = Math.floor(this._animationTimer / climbSpeed) % climbFrames.length;
+                    frameIndex = climbFrames[cIdx];
+                    break;
+                case State.PLACING_GIFT:
+                    frameIndex = this._frameImages[10] ? 10 : 4;
                     break;
             }
             this.setFrame(frameIndex);

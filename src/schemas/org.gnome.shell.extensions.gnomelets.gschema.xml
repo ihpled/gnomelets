@@ -41,6 +41,20 @@
       <summary>Gnomelet Characters</summary>
       <description>The kinds of gnomelet to display. If multiple are selected, they will be chosen randomly.</description>
     </key>
+    <key name="gnomelet-spawn-mode" type="s">
+      <choices>
+        <choice value="random"/>
+        <choice value="per-character"/>
+      </choices>
+      <default>'random'</default>
+      <summary>Character Selection Mode</summary>
+      <description>Choose between spawning a total number of random gnomelets ('random') or setting an exact count per character ('per-character').</description>
+    </key>
+    <key name="gnomelet-character-counts" type="a{si}">
+      <default>{}</default>
+      <summary>Per-Character Gnomelet Counts</summary>
+      <description>Exact number of gnomelets to spawn for each character when spawn mode is 'per-character'.</description>
+    </key>
     <key name="gnomelet-count" type="i">
       <default>5</default>
       <summary>Number of Gnomelets</summary>
@@ -80,6 +94,36 @@
       <default>0</default>
       <summary>Spawn Offset from Top</summary>
       <description>The vertical offset from the top of the screen where gnomelets spawn.</description>
+    </key>
+    <key name="santa-christmas-behavior" type="b">
+      <default>true</default>
+      <summary>Santa Christmas Behavior</summary>
+      <description>When Santa is selected, spawn mini Christmas trees and have Santa climb and jump to deliver gifts under them.</description>
+    </key>
+    <key name="christmas-tree-count" type="i">
+      <default>3</default>
+      <summary>Number of Christmas Trees</summary>
+      <description>How many mini Christmas trees spawn on screen when Santa is active.</description>
+    </key>
+    <key name="snow-enabled" type="b">
+      <default>false</default>
+      <summary>Enable Snowfall</summary>
+      <description>Enable falling snowflakes across the desktop.</description>
+    </key>
+    <key name="snow-intensity" type="i">
+      <default>60</default>
+      <summary>Snowfall Intensity</summary>
+      <description>Number of falling snowflakes on screen.</description>
+    </key>
+    <key name="snow-accumulate" type="b">
+      <default>true</default>
+      <summary>Accumulate Snow on Windows</summary>
+      <description>Allow snow to gradually build up a layer on top of open window borders.</description>
+    </key>
+    <key name="snow-max-height" type="i">
+      <default>10</default>
+      <summary>Max Snow Layer Height</summary>
+      <description>Maximum thickness in pixels of the snow layer accumulated on window borders.</description>
     </key>
   </schema>
 </schemalist>
