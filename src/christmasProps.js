@@ -93,7 +93,7 @@ class ChristmasGift {
         this._icon.set_icon_size(iconSize);
     }
 
-    syncToTree(tree) {
+    syncToTree(tree, belowSibling = null) {
         if (!this.actor || !tree.actor) return;
 
         // Pop-in animation
@@ -128,8 +128,14 @@ class ChristmasGift {
 
         const treeParent = tree.actor.get_parent();
         if (treeParent) {
+            const reparented = this.actor.get_parent() !== treeParent;
             reparentActor(this.actor, treeParent, treeParent === Main.layoutManager.uiGroup);
-            setChildAboveSiblingSafe(treeParent, this.actor, tree.actor);
+            const targetSibling = (belowSibling && belowSibling.get_parent() === treeParent)
+                ? belowSibling
+                : tree.actor;
+            if (reparented || treeParent !== global.window_group) {
+                setChildAboveSiblingSafe(treeParent, this.actor, targetSibling);
+            }
         }
     }
 
@@ -241,6 +247,8 @@ export class ChristmasTree {
     get giftCount() { return this._gifts.length; }
     get maxGifts() { return this._maxGifts; }
     get surfaceWindow() { return this._anchorWindow; }
+    get anchorWindowActor() { return this._anchorWindowActor; }
+    get gifts() { return this._gifts; }
     get landedOnDock() { return this._landedOnDock; }
 
     _computeDimensions() {
@@ -266,8 +274,8 @@ export class ChristmasTree {
 
         for (const gift of this._gifts) {
             gift.updateScale();
-            gift.syncToTree(this);
         }
+        this._syncGifts();
     }
 
     _pickSpawnPos(existingTrees) {
@@ -310,9 +318,12 @@ export class ChristmasTree {
         if (!this._giftIcons || this._giftIcons.length === 0) return false;
 
         const iconIdx = (this._gifts.length + Math.floor(Math.random() * this._giftIcons.length)) % this._giftIcons.length;
+        const prevSibling = this._gifts.length > 0
+            ? this._gifts[this._gifts.length - 1].actor
+            : this.actor;
         const gift = new ChristmasGift(this._giftIcons[iconIdx], this._gifts.length, this._settings);
         this._gifts.push(gift);
-        gift.syncToTree(this);
+        gift.syncToTree(this, prevSibling);
 
         if (this.isFull && this._fullTimer < 0) {
             this._fullTimer = FULL_TREE_LIFETIME_TICKS;
@@ -352,6 +363,18 @@ export class ChristmasTree {
             }
         }
         this._anchorWindow = null;
+        this._anchorWindowActor = null;
+    }
+
+    _syncGifts() {
+        const treeParent = this.actor ? this.actor.get_parent() : null;
+        let sibling = this.actor;
+        for (const gift of this._gifts) {
+            gift.syncToTree(this, sibling);
+            if (treeParent && gift.actor && gift.actor.get_parent() === treeParent) {
+                sibling = gift.actor;
+            }
+        }
     }
 
     _setActorPosIfChanged(x, y) {
@@ -375,9 +398,7 @@ export class ChristmasTree {
         this._y = r.y - this._displayH;
         this._setActorPosIfChanged(this._x, this._y);
 
-        for (const gift of this._gifts) {
-            gift.syncToTree(this);
-        }
+        this._syncGifts();
     }
 
     /**
@@ -493,11 +514,9 @@ export class ChristmasTree {
 
         // Re-show gifts and sync them beneath the tree
         for (const gift of this._gifts) {
-            if (gift.actor) {
-                gift.actor.visible = true;
-                gift.syncToTree(this);
-            }
+            if (gift.actor) gift.actor.visible = true;
         }
+        this._syncGifts();
     }
 
     _calculateMomentum() {
@@ -693,8 +712,11 @@ export class ChristmasTree {
         // Layering (matches Gnomelet layering rules, zero-thrash)
         if (landedWinEntry && !landedWinEntry.isDock && landedWinEntry.actor?.get_parent() === global.window_group) {
             this._anchorWindowActor = landedWinEntry.actor;
+            const reparented = this.actor.get_parent() !== global.window_group;
             reparentActor(this.actor, global.window_group, false);
-            setChildAboveSiblingSafe(global.window_group, this.actor, landedWinEntry.actor);
+            if (reparented) {
+                setChildAboveSiblingSafe(global.window_group, this.actor, landedWinEntry.actor);
+            }
         } else if (forceBackground) {
             this._anchorWindowActor = null;
             const bgGroup = Main.layoutManager._backgroundGroup;
@@ -719,22 +741,7 @@ export class ChristmasTree {
         this._setActorPosIfChanged(this._x, this._y);
 
         // Sync gifts beneath this tree
-        for (const gift of this._gifts) {
-            gift.syncToTree(this);
-        }
-    }
-
-    restackOnWindow() {
-        if (!this.actor || !this._anchorWindowActor) return;
-        if (this.actor.get_parent() === global.window_group &&
-            this._anchorWindowActor.get_parent() === global.window_group) {
-            setChildAboveSiblingSafe(global.window_group, this.actor, this._anchorWindowActor);
-            for (const gift of this._gifts) {
-                if (gift.actor && gift.actor.get_parent() === global.window_group) {
-                    setChildAboveSiblingSafe(global.window_group, gift.actor, this.actor);
-                }
-            }
-        }
+        this._syncGifts();
     }
 
     destroy() {
@@ -853,7 +860,7 @@ export class ChristmasPropsManager {
                     GdkPixbuf.Pixbuf.new_from_stream_async(stream, this._cancellable, (src, res2) => {
                         try {
                             const pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
-                            stream.close(null);
+                            stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
                             resolve({
                                 valid: true,
                                 w: pixbuf.get_width(),
@@ -861,7 +868,7 @@ export class ChristmasPropsManager {
                                 icon: new Gio.FileIcon({ file: imgFile }),
                             });
                         } catch (e) {
-                            try { stream.close(null); } catch (_err) { }
+                            try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (_err) { }
                             resolve({ valid: false });
                         }
                     });
@@ -940,12 +947,6 @@ export class ChristmasPropsManager {
 
     getActiveTargetTrees() {
         return this._trees.filter(t => t.isLanded && !t.isFull && !t.isFading);
-    }
-
-    restackWindowLayers() {
-        for (const tree of this._trees) {
-            tree.restackOnWindow();
-        }
     }
 
     updateScale() {

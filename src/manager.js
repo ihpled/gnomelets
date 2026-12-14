@@ -9,7 +9,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Gnomelet } from './gnomelet.js';
 import { SnowManager } from './snow.js';
 import { ChristmasPropsManager } from './christmasProps.js';
-import { isWindowMaximized, UPDATE_INTERVAL_MS } from './utils.js';
+import {
+    isWindowMaximized,
+    isWindowActorDestroyed,
+    resolveEffectiveFocusWindow,
+    setChildAboveSiblingSafe,
+    UPDATE_INTERVAL_MS,
+} from './utils.js';
 
 /**
  * GnomeletManager Class
@@ -28,7 +34,7 @@ export const GnomeletManager = GObject.registerClass(
             // Resource cache: { [type: string]: { frames: GIcon[], w: int, h: int } }
             this._resources = {};
             this._failedTypes = new Set();
-            this._cacheFile = GLib.get_user_cache_dir() + '/gnomelets-state.json';
+            this._cacheFile = GLib.build_filenamev([GLib.get_user_cache_dir(), 'gnomelets-state.json']);
             this._pendingState = null;
             this._isPaused = !this._settings.get_boolean('is-enabled');
             this._snowManager = null;
@@ -57,7 +63,7 @@ export const GnomeletManager = GObject.registerClass(
                 Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
                 Gio.FileQueryInfoFlags.NONE,
                 GLib.PRIORITY_DEFAULT,
-                null,
+                this._cancellable,
                 (obj, res) => {
                     try {
                         let info = obj.query_info_finish(res);
@@ -127,7 +133,7 @@ export const GnomeletManager = GObject.registerClass(
                                         GdkPixbuf.Pixbuf.new_from_stream_async(stream, this._cancellable, (source, res2) => {
                                             try {
                                                 let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
-                                                stream.close(null);
+                                                stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
                                                 r({
                                                     valid: true,
                                                     w: pixbuf.get_width(),
@@ -135,7 +141,7 @@ export const GnomeletManager = GObject.registerClass(
                                                     icon: new Gio.FileIcon({ file: imgFile })
                                                 });
                                             } catch (e) {
-                                                try { stream.close(null); } catch (err) { }
+                                                try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (err) { }
                                                 r({ valid: false });
                                             }
                                         });
@@ -147,7 +153,7 @@ export const GnomeletManager = GObject.registerClass(
                         };
 
                         let promises = [];
-                        for (let i = 0; i < 11; i++) promises.push(loadFrame(i));
+                        for (let i = 0; i < 16; i++) promises.push(loadFrame(i));
 
                         let results = await Promise.all(promises);
                         for (let res of results) {
@@ -176,6 +182,8 @@ export const GnomeletManager = GObject.registerClass(
 
             // Load all selected types
             await Promise.all(types.map(t => loadType(t)));
+
+            if (!this._cancellable || this._cancellable.is_cancelled()) return;
 
             if (syncDiffOnly) this._syncPerCharacterGnomelets();
             else if (hardReset) this._hardReset(false);
@@ -255,6 +263,11 @@ export const GnomeletManager = GObject.registerClass(
                     () => this._updateScale(), this);
             }
 
+            // Re-stack window-attached actors synchronously whenever Mutter restacks
+            // window_group (e.g. when a context menu / popup opens or closes).
+            global.display.connectObject('restacked',
+                () => this._restackWindowGroupActors(), this);
+
             this._snowManager = new SnowManager(this._settings);
             this._christmasProps = new ChristmasPropsManager(this._settings);
             this._christmasProps.enable();
@@ -322,6 +335,8 @@ export const GnomeletManager = GObject.registerClass(
                 themeContext.disconnectObject(this);
             }
 
+            global.display.disconnectObject(this);
+
             this._saveState();
             this._stopTimer();
 
@@ -337,6 +352,9 @@ export const GnomeletManager = GObject.registerClass(
             }
             this._resources = {};
             this._failedTypes.clear();
+            this._windows = [];
+            this._pendingState = null;
+            this._settings = null;
         }
 
         /**
@@ -395,9 +413,14 @@ export const GnomeletManager = GObject.registerClass(
             this._destroyGnomelets();
             try {
                 let f = Gio.File.new_for_path(this._cacheFile);
-                // This delete is synchronous but very fast and rare (user triggered).
-                if (f.query_exists(null)) f.delete(null);
-            } catch (e) { }
+                f.delete_async(GLib.PRIORITY_DEFAULT, this._cancellable, (file, res) => {
+                    try {
+                        file.delete_finish(res);
+                    } catch (_e) {
+                        // Ignore missing file or cancellation
+                    }
+                });
+            } catch (_e) { }
             this._spawnGnomelets(null, allowReload);
             if (this._christmasProps) this._christmasProps.reset();
             if (this._snowManager) this._snowManager.clearAccumulation();
@@ -703,7 +726,7 @@ export const GnomeletManager = GObject.registerClass(
 
                 this._windows = [];
                 let actors = global.window_group.get_children();
-                let focusWindow = global.display.focus_window;
+                let focusWindow = resolveEffectiveFocusWindow(global.display.focus_window, actors);
                 let floorMode = this._floorMode;
 
                 // Helper to identify non-surface / invisible desktop overlay windows (e.g. DING / gtk4-ding)
@@ -776,7 +799,7 @@ export const GnomeletManager = GObject.registerClass(
 
                 for (let i = 0; i < actors.length; i++) {
                     let actor = actors[i];
-                    if (!actor.visible || !actor.meta_window) continue;
+                    if (!actor.visible || !actor.meta_window || isWindowActorDestroyed(actor)) continue;
 
                     if (actor.meta_window === focusWindow) {
                         focusedIndex = i;
@@ -843,7 +866,7 @@ export const GnomeletManager = GObject.registerClass(
                     if (i <= minIndex || i >= maxIndex) continue;
 
                     let actor = actors[i];
-                    if (!actor.visible || !actor.meta_window) continue;
+                    if (!actor.visible || !actor.meta_window || isWindowActorDestroyed(actor)) continue;
 
                     // Exclude invisible desktop overlays (DING / gtk4-ding canvas) and non-surface windows
                     if (isExcludedOverlayWindow(actor.meta_window)) continue;
@@ -901,11 +924,6 @@ export const GnomeletManager = GObject.registerClass(
                     for (let p of this._gnomelets) {
                         p.update(this._windows, forceBackground, dockContainer, christmasContext);
                     }
-
-                    // Ensure window stacking order: window -> snowCap -> tree -> gifts -> gnomelets
-                    if (this._christmasProps) {
-                        this._christmasProps.restackWindowLayers();
-                    }
                 }
 
                 if (this._snowManager && this._snowManager.enabled) {
@@ -915,7 +933,7 @@ export const GnomeletManager = GObject.registerClass(
                     for (let i = actors.length - 1; i >= 0; i--) {
                         const a = actors[i];
                         const w = a.meta_window;
-                        if (!a.visible || !w || w.minimized || isExcludedOverlayWindow(w)) continue;
+                        if (!a.visible || isWindowActorDestroyed(a) || !w || w.minimized || isExcludedOverlayWindow(w)) continue;
                         if (w.get_window_type() !== Meta.WindowType.NORMAL) continue;
                         const mIdx = w.get_monitor();
                         if (mIdx < 0 || seenMonitors.has(mIdx)) continue;
@@ -930,8 +948,72 @@ export const GnomeletManager = GObject.registerClass(
                     }
                     this._snowManager.update(this._windows, forceBackground, dockContainer, maximizedMonitors);
                 }
+
+                // Enforce exact per-window stacking order: window -> snowCap -> trees -> gifts -> gnomelets
+                this._restackWindowGroupActors();
             } catch (e) {
                 console.error(e);
+            }
+        }
+
+        /**
+         * Synchronizes the Z-order of all extension actors inside global.window_group
+         * directly above their respective MetaWindowActor in the exact order:
+         *   windowActor -> snowCap -> trees -> gifts -> gnomelets
+         *
+         * Mutter's sync_actor_stacking() lowers every MetaWindowActor to the bottom of
+         * window_group whenever any window or popup (e.g. a context menu) is restacked,
+         * stranding non-window actors at the very top of window_group. Running this on
+         * global.display::restacked restores proper occlusion before the next frame paints.
+         */
+        _restackWindowGroupActors() {
+            const wg = global.window_group;
+            if (!wg) return;
+
+            const topSiblingByWindow = new Map();
+
+            const stackAbove = (actor, windowActor) => {
+                if (!actor || !windowActor) return;
+                if (actor.get_parent() !== wg || windowActor.get_parent() !== wg) return;
+
+                const anchor = topSiblingByWindow.get(windowActor) || windowActor;
+                setChildAboveSiblingSafe(wg, actor, anchor);
+                topSiblingByWindow.set(windowActor, actor);
+            };
+
+            // 1. Window snow caps (lowest above window)
+            if (this._snowManager && this._snowManager.enabled) {
+                for (const cap of this._snowManager.getWindowCaps()) {
+                    if (cap.isDock || cap.isFloor || !cap.actor) continue;
+                    if (cap.windowActor && !isWindowActorDestroyed(cap.windowActor) &&
+                        cap.windowActor.get_parent() === wg) {
+                        stackAbove(cap.actor, cap.windowActor);
+                    } else if (cap.actor.get_parent() === wg && cap.actor.visible) {
+                        // Hide orphaned or closing snow cap immediately
+                        cap.actor.visible = false;
+                    }
+                }
+            }
+
+            // 2. Christmas trees and their gifts
+            if (this._christmasProps) {
+                for (const tree of this._christmasProps.getTrees()) {
+                    const winActor = tree.anchorWindowActor;
+                    if (!winActor || !tree.actor) continue;
+                    stackAbove(tree.actor, winActor);
+                    for (const gift of tree.gifts) {
+                        if (gift.actor) {
+                            stackAbove(gift.actor, winActor);
+                        }
+                    }
+                }
+            }
+
+            // 3. Gnomelets (highest above window, in front of snow & trees)
+            for (const p of this._gnomelets) {
+                if (p.actor && p.layeredWindowActor) {
+                    stackAbove(p.actor, p.layeredWindowActor);
+                }
             }
         }
 

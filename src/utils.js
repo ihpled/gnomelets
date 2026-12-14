@@ -27,6 +27,65 @@ export function isWindowMaximized(window) {
 }
 
 /**
+ * Returns true if a MetaWindowActor has been queued for destruction (e.g. while
+ * its close animation is still playing in global.window_group).
+ */
+export function isWindowActorDestroyed(actor) {
+    return !!(actor && typeof actor.is_destroyed === 'function' && actor.is_destroyed());
+}
+
+/**
+ * Returns true if `window` is a transient popup/menu/tooltip/override-redirect
+ * window that should not be treated as a standalone focused application window.
+ */
+export function isTransientPopupWindow(window) {
+    if (!window) return false;
+    if (typeof window.is_override_redirect === 'function' && window.is_override_redirect()) {
+        return true;
+    }
+    const winType = window.get_window_type();
+    return winType === Meta.WindowType.MENU ||
+        winType === Meta.WindowType.DROPDOWN_MENU ||
+        winType === Meta.WindowType.POPUP_MENU ||
+        winType === Meta.WindowType.TOOLTIP ||
+        winType === Meta.WindowType.COMBO ||
+        winType === Meta.WindowType.DND ||
+        winType === Meta.WindowType.NOTIFICATION ||
+        winType === Meta.WindowType.SPLASHSCREEN;
+}
+
+/**
+ * Resolves transient popup/context-menu focus back to its owning window so opening
+ * a menu inside a maximized window never flips `partial` floor mode out of background.
+ */
+export function resolveEffectiveFocusWindow(focusWindow, actors = null) {
+    if (!focusWindow || !isTransientPopupWindow(focusWindow)) {
+        return focusWindow;
+    }
+
+    let parent = focusWindow;
+    for (let depth = 0; depth < 8 && parent && isTransientPopupWindow(parent); depth++) {
+        parent = typeof parent.get_transient_for === 'function'
+            ? parent.get_transient_for()
+            : null;
+    }
+    if (parent) {
+        return parent;
+    }
+
+    const list = actors || global.window_group.get_children();
+    for (let i = list.length - 1; i >= 0; i--) {
+        const a = list[i];
+        const w = a.meta_window;
+        if (a.visible && !isWindowActorDestroyed(a) && w && !w.minimized && !isTransientPopupWindow(w) &&
+            w.get_window_type() === Meta.WindowType.NORMAL) {
+            return w;
+        }
+    }
+    return null;
+}
+
+/**
  * Checks whether floor/spawn actors should currently live in the background layer
  * based on the `floor-z-order` setting and maximized windows.
  */
@@ -34,7 +93,8 @@ export function shouldUseBackgroundLayer(settings) {
     const floorMode = settings.get_string('floor-z-order');
     if (floorMode === 'allow') return false;
 
-    const focusWindow = global.display.focus_window;
+    const actors = global.window_group.get_children();
+    const focusWindow = resolveEffectiveFocusWindow(global.display.focus_window, actors);
     const focusedIsMaximized = !!(focusWindow &&
         focusWindow.get_window_type() === Meta.WindowType.NORMAL &&
         isWindowMaximized(focusWindow));
@@ -45,10 +105,9 @@ export function shouldUseBackgroundLayer(settings) {
 
     if (focusedIsMaximized) return true;
 
-    const actors = global.window_group.get_children();
     for (const actor of actors) {
         const w = actor.meta_window;
-        if (actor.visible && w && !w.minimized &&
+        if (actor.visible && !isWindowActorDestroyed(actor) && w && !w.minimized &&
             w.get_window_type() === Meta.WindowType.NORMAL &&
             isWindowMaximized(w)) {
             return true;

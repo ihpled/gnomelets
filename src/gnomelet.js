@@ -43,6 +43,7 @@ export const Gnomelet = GObject.registerClass(
             this._savedFacing = Math.random() > 0.5; // Initial Direction
             this._idleTimer = 0; // Countdown for how long to stay idle
             this._lastLandedWindow = null;
+            this._layeredWindowActor = null;
             this._santaAI = new SantaAI(this);
 
             // --- Configurable Dimensions ---
@@ -105,6 +106,10 @@ export const Gnomelet = GObject.registerClass(
         // Mock 'app' property to prevent crashes with gtk4-ding
         get app() {
             return null;
+        }
+
+        get layeredWindowActor() {
+            return this._layeredWindowActor;
         }
 
         /**
@@ -183,6 +188,7 @@ export const Gnomelet = GObject.registerClass(
         _onDragBegin() {
             this._santaAI.onDragged();
             this._lastLandedWindow = null;
+            this._layeredWindowActor = null;
             this._state = State.DRAGGING;
             this._vx = 0;
             this._vy = 0;
@@ -639,6 +645,7 @@ export const Gnomelet = GObject.registerClass(
          * Places the gnomelet inside global.window_group directly above a target window actor.
          */
         _setLayerAboveWindow(windowActor) {
+            this._layeredWindowActor = windowActor || null;
             let parent = this.actor.get_parent();
             if (parent !== global.window_group) {
                 if (parent === Main.layoutManager.uiGroup) {
@@ -647,9 +654,9 @@ export const Gnomelet = GObject.registerClass(
                     parent.remove_child(this.actor);
                 }
                 global.window_group.add_child(this.actor);
-            }
-            if (windowActor && windowActor.get_parent() === global.window_group) {
-                setChildAboveSiblingSafe(global.window_group, this.actor, windowActor);
+                if (windowActor && windowActor.get_parent() === global.window_group) {
+                    setChildAboveSiblingSafe(global.window_group, this.actor, windowActor);
+                }
             }
         }
 
@@ -657,6 +664,7 @@ export const Gnomelet = GObject.registerClass(
          * Places the gnomelet in uiGroup or backgroundGroup respecting floor/dock Z-order.
          */
         _setFloorLayer(forceBackground, dockContainer) {
+            this._layeredWindowActor = null;
             let parent = this.actor.get_parent();
 
             if (!forceBackground) {
@@ -701,6 +709,7 @@ export const Gnomelet = GObject.registerClass(
          * Sets the initial layer for the actor based on the floor z-order setting.
          */
         _resetLayer() {
+            this._layeredWindowActor = null;
             let spawnInBackground = this._isBackgroundMode();
             let parent = this.actor.get_parent();
 
@@ -810,11 +819,13 @@ export const Gnomelet = GObject.registerClass(
                     frameIndex = 4;
                     break;
                 case State.JUMPING:
+                    frameIndex = (this._vy > 2 && this._frameImages[11]) ? 11 : 5;
+                    break;
                 case State.FALLING:
-                    frameIndex = 5;
+                    frameIndex = this._frameImages[11] ? 11 : 5;
                     break;
                 case State.DRAGGING:
-                    // Cycle between two walking frames
+                    // Cycle between two dragging frames
                     let dragFrames = [1, 3];
                     if (this._frameImages[6] && this._frameImages[7]) {
                         dragFrames = [6, 7];
@@ -823,14 +834,33 @@ export const Gnomelet = GObject.registerClass(
                     let dIdx = Math.floor(this._animationTimer / dragSpeed) % dragFrames.length;
                     frameIndex = dragFrames[dIdx];
                     break;
-                case State.CLIMBING:
-                    let climbFrames = (this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3];
-                    let climbSpeed = 5;
-                    let cIdx = Math.floor(this._animationTimer / climbSpeed) % climbFrames.length;
-                    frameIndex = climbFrames[cIdx];
+                case State.CLIMBING: {
+                    const climb = this._santaAI ? this._santaAI.climbInfo : null;
+                    if (climb && (climb.phase === 'mantling' || climb.phase === 'mounting') && this._frameImages[14]) {
+                        frameIndex = 14;
+                    } else if (climb && climb.direction > 0) {
+                        const downFrames = (this._frameImages[12] && this._frameImages[13])
+                            ? [12, 13]
+                            : ((this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3]);
+                        const stepIdx = (climb.stepIndex !== undefined)
+                            ? (climb.stepIndex % downFrames.length)
+                            : (Math.floor(this._animationTimer / 5) % downFrames.length);
+                        frameIndex = downFrames[stepIdx];
+                    } else {
+                        const upFrames = (this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3];
+                        const stepIdx = (climb && climb.stepIndex !== undefined)
+                            ? (climb.stepIndex % upFrames.length)
+                            : (Math.floor(this._animationTimer / 5) % upFrames.length);
+                        frameIndex = upFrames[stepIdx];
+                    }
                     break;
+                }
                 case State.PLACING_GIFT:
-                    frameIndex = this._frameImages[10] ? 10 : 4;
+                    if (this._santaAI && this._santaAI.giftPlaced && this._frameImages[15]) {
+                        frameIndex = 15;
+                    } else {
+                        frameIndex = this._frameImages[10] ? 10 : 4;
+                    }
                     break;
             }
             this.setFrame(frameIndex);
@@ -890,6 +920,7 @@ export const Gnomelet = GObject.registerClass(
             }
             this._icon = null;
             this._lastLandedWindow = null;
+            this._layeredWindowActor = null;
             this._frameImages = [];
             this._settings = null;
             this._resourceProvider = null;

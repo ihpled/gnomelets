@@ -3,11 +3,18 @@ import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import GLib from 'gi://GLib';
 
-import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
+        window._settings = settings;
+
+        const cancellable = new Gio.Cancellable();
+        window.connect('close-request', () => {
+            cancellable.cancel();
+            return false;
+        });
 
         const page = new Adw.PreferencesPage();
         const group = new Adw.PreferencesGroup();
@@ -126,76 +133,103 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
             'standard::name,standard::type',
             Gio.FileQueryInfoFlags.NONE,
             GLib.PRIORITY_DEFAULT,
-            null,
+            cancellable,
             (obj, res) => {
-                let types = [];
+                const populateTypes = (types) => {
+                    if (cancellable.is_cancelled()) return;
+
+                    types.sort();
+                    if (types.length === 0) types.push('Santa');
+
+                    let currentTypes = settings.get_strv('gnomelet-type');
+                    let selectedSet = new Set(currentTypes);
+                    let charCounts = readCharCounts();
+
+                    types.forEach(type => {
+                        const row = new Adw.ActionRow({ title: type });
+
+                        const check = new Gtk.CheckButton({
+                            active: selectedSet.has(type),
+                            valign: Gtk.Align.CENTER,
+                        });
+
+                        check.connect('toggled', () => {
+                            let current = new Set(settings.get_strv('gnomelet-type'));
+                            if (check.active) {
+                                current.add(type);
+                            } else {
+                                current.delete(type);
+                            }
+                            settings.set_strv('gnomelet-type', [...current]);
+                        });
+
+                        const spin = new Gtk.SpinButton({
+                            adjustment: new Gtk.Adjustment({
+                                lower: 0,
+                                upper: 20,
+                                step_increment: 1,
+                            }),
+                            value: charCounts[type] || 0,
+                            numeric: true,
+                            valign: Gtk.Align.CENTER,
+                        });
+
+                        spin.connect('value-changed', () => {
+                            const counts = readCharCounts();
+                            const val = spin.get_value_as_int();
+                            if (val > 0) {
+                                counts[type] = val;
+                            } else {
+                                delete counts[type];
+                            }
+                            writeCharCounts(counts);
+                            updateModeUI();
+                        });
+
+                        row.add_suffix(check);
+                        row.add_suffix(spin);
+                        charExpander.add_row(row);
+                        charControls.push({ type, check, spin });
+                    });
+
+                    updateModeUI();
+                };
+
+                let enumerator;
                 try {
-                    let enumerator = obj.enumerate_children_finish(res);
-                    let info;
-                    while ((info = enumerator.next_file(null))) {
-                        if (info.get_file_type() === Gio.FileType.DIRECTORY) {
-                            types.push(info.get_name());
-                        }
-                    }
+                    enumerator = obj.enumerate_children_finish(res);
                 } catch (e) {
+                    if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
                     console.error('Failed to list gnomelet types:', e);
+                    populateTypes([]);
+                    return;
                 }
 
-                types.sort();
-                if (types.length === 0) types.push('Santa');
-
-                let currentTypes = settings.get_strv('gnomelet-type');
-                let selectedSet = new Set(currentTypes);
-                let charCounts = readCharCounts();
-
-                types.forEach(type => {
-                    const row = new Adw.ActionRow({ title: type });
-
-                    const check = new Gtk.CheckButton({
-                        active: selectedSet.has(type),
-                        valign: Gtk.Align.CENTER,
-                    });
-
-                    check.connect('toggled', () => {
-                        let current = new Set(settings.get_strv('gnomelet-type'));
-                        if (check.active) {
-                            current.add(type);
-                        } else {
-                            current.delete(type);
+                const types = [];
+                const readNextBatch = () => {
+                    enumerator.next_files_async(64, GLib.PRIORITY_DEFAULT, cancellable, (en, nextRes) => {
+                        try {
+                            const files = en.next_files_finish(nextRes);
+                            if (files.length === 0) {
+                                en.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                                populateTypes(types);
+                                return;
+                            }
+                            for (const info of files) {
+                                if (info.get_file_type() === Gio.FileType.DIRECTORY) {
+                                    types.push(info.get_name());
+                                }
+                            }
+                            readNextBatch();
+                        } catch (e) {
+                            en.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
+                            console.error('Failed to read gnomelet types:', e);
+                            populateTypes(types);
                         }
-                        settings.set_strv('gnomelet-type', [...current]);
                     });
-
-                    const spin = new Gtk.SpinButton({
-                        adjustment: new Gtk.Adjustment({
-                            lower: 0,
-                            upper: 20,
-                            step_increment: 1,
-                        }),
-                        value: charCounts[type] || 0,
-                        numeric: true,
-                        valign: Gtk.Align.CENTER,
-                    });
-
-                    spin.connect('value-changed', () => {
-                        const counts = readCharCounts();
-                        const val = spin.get_value_as_int();
-                        if (val > 0) {
-                            counts[type] = val;
-                        } else {
-                            delete counts[type];
-                        }
-                        writeCharCounts(counts);
-                        updateModeUI();
-                    });
-
-                    row.add_suffix(check);
-                    row.add_suffix(spin);
-                    charExpander.add_row(row);
-                    charControls.push({ type, check, spin });
-                });
-
-                updateModeUI();
+                };
+                readNextBatch();
             }
         );
 

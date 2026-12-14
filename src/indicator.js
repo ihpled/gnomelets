@@ -82,7 +82,9 @@ export const GnomeletIndicator = GObject.registerClass(
         }
 
         destroy() {
-            this._extension._settings.disconnectObject(this);
+            this._extension?._settings?.disconnectObject(this);
+            this._extension = null;
+            this._manager = null;
             super.destroy();
         }
     });

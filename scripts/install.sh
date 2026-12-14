@@ -32,7 +32,7 @@ if [ "$ZIP_MODE" = true ]; then
     # Create zip archive
     echo "🤐 Creating zip package: $ZIP_FILE"
     rm -f "$ZIP_FILE"
-    zip -r "$ZIP_FILE" $FILES_TO_INSTALL
+    zip -r "$ZIP_FILE" $FILES_TO_INSTALL -x "schemas/gschemas.compiled"
 
     echo "✅ Package created successfully!"
 else

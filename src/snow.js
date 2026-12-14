@@ -4,6 +4,8 @@ import St from 'gi://St';
 import Cairo from 'gi://cairo';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
+    isWindowMaximized,
+    isWindowActorDestroyed,
     shouldUseBackgroundLayer,
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
@@ -44,6 +46,7 @@ class WindowSnowCap {
         this.hasSnow = false;
         this.dirty = false;
         this._dirtyTicks = 0;
+        this._closing = false;
 
         this.actor = new St.DrawingArea({
             reactive: false,
@@ -55,10 +58,19 @@ class WindowSnowCap {
         this._repaintId = this.actor.connect('repaint', (area) => this._onRepaint(area));
         this._posChangedId = 0;
         this._sizeChangedId = 0;
+        this._unmanagingId = 0;
+        this._minimizedId = 0;
 
         if (!this.isDock && !this.isFloor && this.metaWindow) {
             this._posChangedId = this.metaWindow.connect('position-changed', () => this._syncImmediate());
             this._sizeChangedId = this.metaWindow.connect('size-changed', () => this._syncImmediate());
+            // Hide synchronously before Mutter begins the window close / minimize animation
+            this._unmanagingId = this.metaWindow.connect('unmanaging', () => this._hideImmediately(true));
+            this._minimizedId = this.metaWindow.connect('notify::minimized', () => {
+                if (this.metaWindow && this.metaWindow.minimized) {
+                    this._hideImmediately(false);
+                }
+            });
         }
 
         this._updateGeometry(winEntry, dockContainer, forceBackground);
@@ -74,12 +86,28 @@ class WindowSnowCap {
         }
     }
 
+    _hideImmediately(isClosing = false) {
+        if (isClosing) {
+            this._closing = true;
+        }
+        this.hasSnow = false;
+        this.dirty = false;
+        if (this.actor) {
+            this.actor.visible = false;
+        }
+    }
+
     /**
      * Native-FPS sync driven directly by Meta.Window signals so the snow cap
      * tracks window drags and resizes with zero frame lag.
      */
     _syncImmediate() {
-        if (!this.actor || !this.metaWindow) return;
+        if (this._closing || !this.actor || !this.metaWindow) return;
+        if (this.metaWindow.minimized || isWindowMaximized(this.metaWindow) ||
+            isWindowActorDestroyed(this.windowActor)) {
+            this._hideImmediately(false);
+            return;
+        }
         const rect = this.metaWindow.get_frame_rect();
         if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -261,7 +289,8 @@ class WindowSnowCap {
             return;
         }
 
-        // Keep window snow cap immediately above its window actor in window_group (zero-thrash)
+        // Keep window snow cap immediately above its window actor in window_group (zero-thrash).
+        // Exact per-window sibling order is maintained centrally by GnomeletManager._restackWindowGroupActors().
         if (this.windowActor && this.windowActor.get_parent() === global.window_group) {
             if (this.actor.get_parent() !== global.window_group) {
                 const p = this.actor.get_parent();
@@ -271,8 +300,8 @@ class WindowSnowCap {
                     p.remove_child(this.actor);
                 }
                 global.window_group.add_child(this.actor);
+                setChildAboveSiblingSafe(global.window_group, this.actor, this.windowActor);
             }
-            setChildAboveSiblingSafe(global.window_group, this.actor, this.windowActor);
         }
     }
 
@@ -281,6 +310,7 @@ class WindowSnowCap {
      * Returns true if snow was actually deposited (false if already full at this spot).
      */
     deposit(localX, amount) {
+        if (this._closing) return false;
         const centerCol = Math.floor(localX / COL_WIDTH);
         if (centerCol < 0 || centerCol >= this.numCols) return false;
 
@@ -339,7 +369,7 @@ class WindowSnowCap {
     }
 
     flushRepaint() {
-        if (!this.dirty) return;
+        if (this._closing || !this.dirty) return;
         this._dirtyTicks++;
         if (this._dirtyTicks >= CAP_REPAINT_INTERVAL) {
             this.dirty = false;
@@ -428,6 +458,14 @@ class WindowSnowCap {
                 this.metaWindow.disconnect(this._sizeChangedId);
                 this._sizeChangedId = 0;
             }
+            if (this._unmanagingId) {
+                this.metaWindow.disconnect(this._unmanagingId);
+                this._unmanagingId = 0;
+            }
+            if (this._minimizedId) {
+                this.metaWindow.disconnect(this._minimizedId);
+                this._minimizedId = 0;
+            }
         }
         if (this.actor) {
             if (this._repaintId) {
@@ -479,6 +517,10 @@ export class SnowManager {
 
     get enabled() {
         return this._enabled;
+    }
+
+    getWindowCaps() {
+        return this._caps.values();
     }
 
     _getFlakeIcon() {

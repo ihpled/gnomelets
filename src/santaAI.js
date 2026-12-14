@@ -1,3 +1,4 @@
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { State, WALK_SPEED, CLIMB_SPEED, GRAVITY } from './utils.js';
 
@@ -9,6 +10,12 @@ const CLIMB_COOLDOWN_TICKS = 14;        // Prevent immediate re-grab after detac
 const JUMP_COOLDOWN_TICKS = 22;         // Prevent rapid jump-land-jump loops
 const SURFACE_AVOID_TICKS = 100;        // ~5s cooldown before re-using a surface Santa just walked off
 const STUCK_TIMEOUT_TICKS = 140;        // ~7s before trying alternate route
+const CLIMB_MOUNT_TICKS = 6;            // ~0.3s easing over top corner before descending
+const CLIMB_MANTLE_TICKS = 7;           // ~0.35s hoisting up and over top corner
+const CLIMB_UP_CADENCE = [0.35, 0.85, 1.45, 0.85];   // Reach -> grip -> heave -> settle
+const CLIMB_DOWN_CADENCE = [0.55, 1.15, 1.40, 0.80]; // Feel foothold -> lower -> slide -> brace
+const CLIMB_SWAY_UP = [-1, 0, 1, 0];
+const CLIMB_SWAY_DOWN = [-1, 0, 0, 1];
 
 /**
  * Goal-directed Christmas behavior controller for Santa gnomelets.
@@ -49,6 +56,10 @@ export class SantaAI {
 
     get targetTree() {
         return this._targetTree;
+    }
+
+    get giftPlaced() {
+        return this._giftPlaced;
     }
 
     clearTransientState() {
@@ -364,20 +375,33 @@ export class SantaAI {
 
             const r = winEntry.rect;
             const isLeftEdge = (climb.kind === 'window-left');
-            const expectedX = isLeftEdge ? (r.x - g._displayW + 6) : (r.x + r.width - 6);
+            const gripInset = Math.max(3, Math.round(g._displayW * 0.08));
+            const expectedX = isLeftEdge ? (r.x - g._displayW + gripInset) : (r.x + r.width - gripInset);
 
-            // If the window was dragged away rapidly, shake Santa off instead of teleporting him
-            if (Math.abs(expectedX - g._x) > 80 || g._y > r.y + r.height + 40 || (g._y + g._displayH) < r.y - 40) {
+            // Detect rapid window dragging (shake Santa off cleanly instead of teleporting)
+            if (climb.lastWinX !== undefined && climb.lastWinY !== undefined) {
+                const winDx = r.x - climb.lastWinX;
+                const winDy = r.y - climb.lastWinY;
+                if (Math.abs(winDx) > 55 || Math.abs(winDy) > 55) {
+                    this._detachFromClimb(0, 0, State.FALLING);
+                    return false;
+                }
+                // Follow gentle window drags during corner transitions
+                if (climb.phase === 'mounting' || climb.phase === 'mantling') {
+                    climb.startX += winDx;
+                    climb.startY += winDy;
+                }
+            }
+            climb.lastWinX = r.x;
+            climb.lastWinY = r.y;
+
+            const maxAllowedDx = Math.max(85, g._displayW + 36);
+            if (Math.abs(expectedX - g._x) > maxAllowedDx ||
+                g._y > r.y + r.height + 40 ||
+                (g._y + g._displayH) < r.y - 40) {
                 this._detachFromClimb(0, 0, State.FALLING);
                 return false;
             }
-
-            // Keep Santa glued to the vertical window border
-            g._x = expectedX;
-            g._savedFacing = isLeftEdge; // Face into the wall (right for left-edge, left for right-edge)
-            g._vx = 0;
-            g._vy = climb.direction * CLIMB_SPEED;
-            g._y += g._vy;
 
             // Layer Santa right above the window he is climbing and remember it as his Z-origin
             g._lastLandedWindow = winEntry;
@@ -385,17 +409,106 @@ export class SantaAI {
                 g._setLayerAboveWindow(winEntry.actor);
             }
 
+            g._savedFacing = isLeftEdge; // Face into the wall (right for left-edge, left for right-edge)
+            g._vx = 0;
+
+            // --- PHASE: MOUNTING OVER TOP CORNER TO CLIMB DOWN ---
+            if (climb.phase === 'mounting') {
+                climb.phaseTick++;
+                const t = Math.min(1, climb.phaseTick / CLIMB_MOUNT_TICKS);
+                // Ease horizontally over corner first, then lower legs down onto the vertical border
+                const xEase = Math.sin(t * Math.PI * 0.5);
+                const yEase = t * t;
+                const endY = r.y - g._displayH * 0.18;
+
+                g._x = climb.startX + (expectedX - climb.startX) * xEase;
+                g._y = climb.startY + (endY - climb.startY) * yEase;
+                g._vy = 0;
+
+                if (climb.phaseTick >= CLIMB_MOUNT_TICKS) {
+                    g._x = expectedX;
+                    g._y = endY;
+                    climb.phase = 'climbing';
+                    climb.phaseTick = 0;
+                    climb.cycleTick = 0;
+                    climb.stepIndex = 0;
+                }
+
+                g._updateAnimation();
+                g.actor.set_position(Math.floor(g._x), Math.floor(g._y));
+                return true;
+            }
+
+            // --- PHASE: MANTLING UP AND OVER TOP CORNER ONTO WINDOW TOP ---
+            if (climb.phase === 'mantling') {
+                climb.phaseTick++;
+                const t = Math.min(1, climb.phaseTick / CLIMB_MANTLE_TICKS);
+                const landingInset = Math.max(6, Math.round(g._displayW * 0.12));
+                const endX = isLeftEdge ? (r.x + landingInset) : (r.x + r.width - g._displayW - landingInset);
+                const endY = Math.max(ceilingY, r.y - g._displayH);
+
+                // Hoist vertically first (pulling chest above ledge), then swing body inward onto the top
+                const yEase = Math.sin(t * Math.PI * 0.5);
+                const xEase = t * t;
+
+                g._x = climb.startX + (endX - climb.startX) * xEase;
+                g._y = climb.startY + (endY - climb.startY) * yEase;
+                g._vy = 0;
+
+                if (climb.phaseTick >= CLIMB_MANTLE_TICKS) {
+                    g._x = endX;
+                    g._y = endY;
+                    const walkDir = isLeftEdge ? 1 : -1;
+                    this._detachFromClimb(walkDir * SANTA_WALK_SPEED, 0, State.WALKING);
+                    g._updateAnimation();
+                    g.actor.set_position(Math.floor(g._x), Math.floor(g._y));
+                    return true;
+                }
+
+                g._updateAnimation();
+                g.actor.set_position(Math.floor(g._x), Math.floor(g._y));
+                return true;
+            }
+
+            // --- PHASE: ACTIVE WALL CLIMBING (RHYTHMIC UP / CONTROLLED DOWN) ---
+            let nearLandingDist = Infinity;
+            if (climb.direction > 0) {
+                const currFeetY = g._y + g._displayH;
+                const currFeetX = g._x + g._displayW / 2;
+                nearLandingDist = Math.max(0, floorY - currFeetY);
+                for (let i = windows.length - 1; i >= 0; i--) {
+                    const other = windows[i];
+                    if (other.metaWindow === climb.metaWindow) continue;
+                    const or = other.rect;
+                    if (currFeetX >= or.x && currFeetX <= or.x + or.width && or.y >= currFeetY - 2) {
+                        nearLandingDist = Math.min(nearLandingDist, or.y - currFeetY);
+                    }
+                }
+            }
+
+            const step = this._computeClimbStep(climb, nearLandingDist);
+            const wallSign = isLeftEdge ? 1 : -1;
+            const targetX = expectedX + wallSign * step.swayX;
+
+            // Smooth horizontal pull onto the wall on initial grab (avoids 1-frame visual snap)
+            const dxWall = targetX - g._x;
+            g._x = (Math.abs(dxWall) <= 2) ? targetX : (g._x + dxWall * 0.55);
+            g._vy = step.dy;
+            g._y += g._vy;
+
             const feetY = g._y + g._displayH;
 
             if (climb.direction < 0) {
                 // --- CLIMBING UP ---
-                // Check if reached the top of this window -> mantle onto the top edge!
-                if (feetY <= r.y + 4) {
+                // Once hands/shoulders reach the top corner of the window, begin realistic mantling!
+                const handLevelY = g._y + g._displayH * 0.28;
+                if (handLevelY <= r.y) {
                     if (r.y - g._displayH >= ceilingY - 4) {
-                        g._y = r.y - g._displayH;
-                        g._x = isLeftEdge ? (r.x + 8) : (r.x + r.width - g._displayW - 8);
-                        const walkDir = isLeftEdge ? 1 : -1;
-                        this._detachFromClimb(walkDir * SANTA_WALK_SPEED, 0, State.WALKING);
+                        climb.phase = 'mantling';
+                        climb.phaseTick = 0;
+                        climb.startX = g._x;
+                        climb.startY = g._y;
+                        g._vy = 0;
                         g._updateAnimation();
                         g.actor.set_position(Math.floor(g._x), Math.floor(g._y));
                         return true;
@@ -426,7 +539,7 @@ export class SantaAI {
                 }
             } else {
                 // --- CLIMBING DOWN ---
-                // Land on floor
+                // Land gently on floor
                 if (feetY >= floorY) {
                     g._y = floorY - g._displayH;
                     const dir = tree.centerX >= (g._x + g._displayW / 2) ? 1 : -1;
@@ -449,10 +562,10 @@ export class SantaAI {
                     }
                 }
 
-                // Reached bottom of window -> drop/walk off
+                // Reached bottom of floating window -> release cleanly and drop!
                 if (feetY >= r.y + r.height) {
                     const dir = tree.centerX >= (g._x + g._displayW / 2) ? 1 : -1;
-                    this._detachFromClimb(dir * WALK_SPEED, 0, State.FALLING);
+                    this._detachFromClimb(dir * WALK_SPEED * 0.85, 1, State.FALLING);
                     return false;
                 }
             }
@@ -460,10 +573,19 @@ export class SantaAI {
             // --- MONITOR EDGE CLIMBING (monitor-left / monitor-right) ---
             const m = climb.monitor || monitor;
             const isLeftWall = (climb.kind === 'monitor-left');
-            g._x = isLeftWall ? m.x : (m.x + m.width - g._displayW);
+            const bezelInset = Math.round(g._displayW * 0.03);
+            const expectedX = isLeftWall ? (m.x - bezelInset) : (m.x + m.width - g._displayW + bezelInset);
+
+            const nearFloorDist = (climb.direction > 0) ? Math.max(0, floorY - (g._y + g._displayH)) : Infinity;
+            const step = this._computeClimbStep(climb, nearFloorDist);
+            const wallSign = isLeftWall ? -1 : 1;
+            const targetX = expectedX + wallSign * step.swayX;
+
+            const dxWall = targetX - g._x;
+            g._x = (Math.abs(dxWall) <= 2) ? targetX : (g._x + dxWall * 0.55);
             g._savedFacing = !isLeftWall; // Left wall is on Santa's left (facing left); right wall on right (facing right)
             g._vx = 0;
-            g._vy = climb.direction * CLIMB_SPEED;
+            g._vy = step.dy;
             g._y += g._vy;
 
             g._lastLandedWindow = null;
@@ -542,9 +664,42 @@ export class SantaAI {
         return best;
     }
 
+    /**
+     * Computes one tick of rhythmic climbing movement (hand-over-hand heave when going up,
+     * controlled step-and-brace descent with gentle landing deceleration when going down).
+     */
+    _computeClimbStep(climb, nearLandingDist = Infinity) {
+        const sub = climb.cycleTick % 4;
+        climb.stepIndex = Math.floor(climb.cycleTick / 4) % 2;
+        climb.cycleTick++;
+
+        const isUp = climb.direction < 0;
+        const cadence = isUp ? CLIMB_UP_CADENCE : CLIMB_DOWN_CADENCE;
+        const swayTable = isUp ? CLIMB_SWAY_UP : CLIMB_SWAY_DOWN;
+
+        let speed = CLIMB_SPEED * cadence[sub];
+        // Brake gently when feet approach the floor or an underlying window surface
+        if (!isUp && nearLandingDist < 28) {
+            speed = Math.min(speed, Math.max(1.5, nearLandingDist * 0.35));
+        }
+
+        return {
+            dy: climb.direction * speed,
+            swayX: swayTable[sub],
+        };
+    }
+
     _startClimb(climbSpec) {
         const g = this._g;
-        this._climb = climbSpec;
+        this._climb = {
+            phase: 'climbing',
+            phaseTick: 0,
+            cycleTick: 0,
+            stepIndex: 0,
+            startX: g._x,
+            startY: g._y,
+            ...climbSpec,
+        };
         g._state = State.CLIMBING;
         g._vx = 0;
         g._vy = climbSpec.direction * CLIMB_SPEED;
@@ -720,14 +875,14 @@ export class SantaAI {
         }
 
         // 2. If we're leaving a tall window (to go down toward the tree, OR to reach a monitor/window edge
-        //    below), either climb down its side edge or drop cleanly forward in walkDir!
+        //    below), either climb down its side edge smoothly or drop cleanly forward in walkDir!
         if (this._climbCooldown <= 0 && currentEdgeWin && !currentEdgeWin.isDock && currentEdgeWin.metaWindow) {
             const r = currentEdgeWin.rect;
-            const shouldClimbDown = (r.height >= g._displayH * 1.4) &&
-                (tree.feetY > feetY + 18 ? Math.random() < 0.65 : Math.random() < 0.45);
+            const bigDrop = tree.feetY > feetY + g._displayH * 1.3;
+            const climbDownChance = bigDrop ? 0.80 : (tree.feetY > feetY + 18 ? 0.65 : 0.45);
+            const shouldClimbDown = (r.height >= g._displayH * 1.4) && (Math.random() < climbDownChance);
             if (shouldClimbDown) {
                 const nearLeft = Math.abs(feetX - r.x) < Math.abs(feetX - (r.x + r.width));
-                g._y = r.y + 8 - g._displayH * 0.4;
                 this._escapeWindowDir = 0;
                 this._escapeWindowTicks = 0;
                 this._startClimb({
@@ -736,6 +891,11 @@ export class SantaAI {
                     windowActor: currentEdgeWin.actor,
                     direction: 1, // Climbing DOWN
                     wallOnRight: nearLeft,
+                    phase: 'mounting',
+                    startX: g._x,
+                    startY: g._y,
+                    lastWinX: r.x,
+                    lastWinY: r.y,
                 });
                 return true;
             }
@@ -887,6 +1047,29 @@ export class SantaAI {
         // --- CASE 2: Same surface (window, dock, or floor) -> walk straight to tree ---
         if (sameSurface) {
             const dir = dx >= 0 ? 1 : -1;
+
+            // If both Santa and the tree are on the floor on opposite sides of a bottom dock,
+            // hop up onto the dock and walk over it instead of passing behind it.
+            if (!landedOnWindow && this._jumpCooldown <= 0 && this._failedJumpsOnSurface < 2) {
+                const blockingDock = this._findBlockingFloorDock(windows, currentMonitor, tree, dir);
+                if (blockingDock) {
+                    const r = blockingDock.rect;
+                    const inset = Math.min(36, Math.max(12, r.width * 0.2));
+                    const aimX = dir > 0
+                        ? Math.min(r.x + r.width - 12, Math.max(r.x + inset, feetX + 48))
+                        : Math.max(r.x + 12, Math.min(r.x + r.width - inset, feetX - 48));
+                    this._jumpCooldown = JUMP_COOLDOWN_TICKS;
+                    if (this._lastJumpSurface === currentSurface) {
+                        this._failedJumpsOnSurface++;
+                    } else {
+                        this._lastJumpSurface = currentSurface;
+                        this._failedJumpsOnSurface = 1;
+                    }
+                    this._performDirectedLeap(aimX, r.y, dir);
+                    return true;
+                }
+            }
+
             g._state = State.WALKING;
             g._vx = dir * SANTA_WALK_SPEED;
             return true;
@@ -944,9 +1127,16 @@ export class SantaAI {
             if (landedOnWindow) {
                 const r = landedOnWindow.rect;
                 // Pick the window edge that puts Santa closer to the tree (or straight toward tree)
-                const distViaLeft = Math.abs(feetX - r.x) + Math.abs(r.x - tree.centerX);
-                const distViaRight = Math.abs((r.x + r.width) - feetX) + Math.abs((r.x + r.width) - tree.centerX);
-                const targetEdgeX = (distViaLeft <= distViaRight) ? (r.x - 10) : (r.x + r.width + 10);
+                let targetEdgeX;
+                if (tree.centerX > r.x + r.width) {
+                    targetEdgeX = r.x + r.width + 10;
+                } else if (tree.centerX < r.x) {
+                    targetEdgeX = r.x - 10;
+                } else {
+                    const distViaLeft = Math.abs(feetX - r.x) + Math.abs(r.x - tree.centerX);
+                    const distViaRight = Math.abs((r.x + r.width) - feetX) + Math.abs((r.x + r.width) - tree.centerX);
+                    targetEdgeX = (distViaLeft <= distViaRight) ? (r.x - 10) : (r.x + r.width + 10);
+                }
                 const dir = targetEdgeX >= feetX ? 1 : -1;
                 g._state = State.WALKING;
                 g._vx = dir * SANTA_WALK_SPEED;
@@ -963,6 +1153,57 @@ export class SantaAI {
         g._state = State.WALKING;
         g._vx = dir * SANTA_WALK_SPEED;
         return true;
+    }
+
+    /**
+     * When Santa and his target tree are both on the monitor floor on opposite sides
+     * of a bottom dock, returns that dock once Santa is within jump range so he hops
+     * up and walks over the dock instead of passing behind it.
+     */
+    _findBlockingFloorDock(windows, currentMonitor, tree, dir) {
+        const g = this._g;
+        const feetX = g._x + g._displayW / 2;
+        const feetY = g._y + g._displayH;
+        const actualMaxH = this._getActualMaxJumpHeight();
+        const approachReach = Math.min(g._jumpReachX * 0.9, 64);
+
+        let best = null;
+        let bestDist = Infinity;
+
+        for (const win of windows) {
+            if (!win.isDock) continue;
+            if (this._isSurfaceAvoided(win)) continue;
+
+            const r = win.rect;
+            const isBottomDock = (win.dockSide !== undefined && win.dockSide !== null)
+                ? (win.dockSide === St.Side.BOTTOM)
+                : (r.width >= r.height && r.y + r.height >= feetY - 48);
+            if (!isBottomDock) continue;
+
+            const heightAbove = feetY - r.y;
+            if (heightAbove <= 12 || heightAbove > actualMaxH - 6) continue;
+            if (r.y - g._displayH < currentMonitor.y) continue;
+
+            if (dir > 0) {
+                if (tree.centerX <= r.x + r.width) continue;
+                if (feetX < r.x - approachReach || feetX >= r.x + r.width - 16) continue;
+                const dist = Math.max(0, r.x - feetX);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = win;
+                }
+            } else {
+                if (tree.centerX >= r.x) continue;
+                if (feetX > r.x + r.width + approachReach || feetX <= r.x + 16) continue;
+                const dist = Math.max(0, feetX - (r.x + r.width));
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = win;
+                }
+            }
+        }
+
+        return best;
     }
 
     /**
