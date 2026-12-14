@@ -538,6 +538,7 @@ export class ChristmasTree {
         if (this._dragging) return;
 
         const wasFalling = this._falling;
+        const wasLandedOnDock = this._landedOnDock;
 
         // Twinkle lights animation
         this._animTick++;
@@ -625,7 +626,27 @@ export class ChristmasTree {
                     const r = win.rect;
                     const margin = win.isDock ? 2 : Math.min(12, r.width * 0.15);
                     const inX = (feetX >= r.x + margin) && (feetX <= r.x + r.width - margin);
-                    const inY = (feetY >= r.y) && (prevFeetY <= r.y + maxStep);
+
+                    // Ignore docks/panels whose top edge is at or below the monitor floor (e.g. fully slid out)
+                    if (win.isDock && r.y >= floorY) {
+                        continue;
+                    }
+
+                    let inY = (feetY >= r.y) && (prevFeetY <= r.y + maxStep);
+
+                    // Auto-rise onto a reappearing bottom dock/panel when the tree is standing on the floor
+                    // (or falling) behind it, even if the dock reveals faster than maxStep in a single tick.
+                    // Top and lateral (left/right) panels never pull trees upward.
+                    if (!inY && win.isDock && feetY >= r.y && r.y >= ceilingY) {
+                        const isBottomDock = (win.dockSide !== undefined && win.dockSide !== null)
+                            ? (win.dockSide === St.Side.BOTTOM)
+                            : (r.width >= r.height && r.y + r.height >= floorY - 48);
+                        const overlapsTreeOrFloorDock = (this._y < r.y + r.height) ||
+                            (r.y + r.height >= floorY - 48 && feetY >= floorY - 4);
+                        if (isBottomDock && overlapsTreeOrFloorDock) {
+                            inY = true;
+                        }
+                    }
 
                     // Don't land on a window/panel whose top is too close to ceiling to fit the tree
                     if (inX && inY && (r.y - this._displayH >= ceilingY - 8)) {
@@ -665,7 +686,7 @@ export class ChristmasTree {
             }
         }
 
-        if (wasFalling && !this._falling) {
+        if ((wasFalling && !this._falling) || (!wasLandedOnDock && this._landedOnDock)) {
             this._justLanded = true;
         }
 

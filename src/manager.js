@@ -613,17 +613,21 @@ export const GnomeletManager = GObject.registerClass(
                     if (!dockContainer) dockContainer = child;
                     if (allowDock) {
                         // DashSlideContainer is the main non-transparent container for the dock
-                        if (child.last_child?.constructor?.name === 'DashSlideContainer') {
-                            let [x, y] = child.last_child.get_transformed_position();
-                            let [w, h] = child.last_child.get_transformed_size();
-                            if (w > 0 && h > 0) {
+                        let slider = child.last_child;
+                        if (slider?.constructor?.name === 'DashSlideContainer' && slider.visible) {
+                            let [x, y] = slider.get_transformed_position();
+                            let [w, h] = slider.get_transformed_size();
+                            let fw = Math.floor(w);
+                            let fh = Math.floor(h);
+                            if (fw > 0 && fh > 0) {
                                 let rect = {
                                     x: Math.floor(x),
                                     y: Math.floor(y),
-                                    width: Math.floor(w),
-                                    height: Math.floor(h)
+                                    width: fw,
+                                    height: fh
                                 };
-                                dockWindows.push({ rect, actor: child.last_child, dockContainer: child, isDock: true });
+                                let dockSide = slider.side ?? null;
+                                dockWindows.push({ rect, actor: slider, dockContainer: child, isDock: true, dockSide });
                             }
                         }
                     }
@@ -632,22 +636,48 @@ export const GnomeletManager = GObject.registerClass(
 
                 // --- 2. Dash to Panel Support ---
                 if (dockSupportMode === 'dash-to-panel') {
-                    let isDashToPanel = child.first_child?.first_child?.style_class?.startsWith('dashtopanelPanel');
+                    let panelBox = child.first_child;
+                    let panelActor = panelBox?.first_child;
+                    let isDashToPanel = panelActor?.style_class?.startsWith('dashtopanelPanel');
 
                     if (isDashToPanel) {
                         if (!dockContainer) dockContainer = child; // The container in uiGroup is the reference for Z-Order
-                        let panelActor = child.first_child?.first_child;
-                        if (allowDock && panelActor) {
+                        if (allowDock && panelBox.visible && panelActor.visible) {
                             let [x, y] = panelActor.get_transformed_position();
                             let [w, h] = panelActor.get_transformed_size();
-                            if (w > 0 && h > 0) {
+
+                            // Intersect with clipContainer bounds so intellihide translations on
+                            // top/bottom/left/right panels never bleed across adjacent monitors.
+                            let [cx, cy] = child.get_transformed_position();
+                            let [cw, ch] = panelBox.get_transformed_size();
+                            let x1 = x;
+                            let y1 = y;
+                            let x2 = x + w;
+                            let y2 = y + h;
+                            if (cw > 0 && ch > 0) {
+                                x1 = Math.max(x1, cx);
+                                y1 = Math.max(y1, cy);
+                                x2 = Math.min(x2, cx + cw);
+                                y2 = Math.min(y2, cy + ch);
+                            }
+
+                            let fw = Math.floor(x2 - x1);
+                            let fh = Math.floor(y2 - y1);
+                            if (fw > 0 && fh > 0) {
                                 let rect = {
-                                    x: Math.floor(x),
-                                    y: Math.floor(y),
-                                    width: Math.floor(w),
-                                    height: Math.floor(h)
+                                    x: Math.floor(x1),
+                                    y: Math.floor(y1),
+                                    width: fw,
+                                    height: fh
                                 };
-                                dockWindows.push({ rect, actor: panelActor, dockContainer: child, isDock: true });
+                                let dockSide = panelActor.geom?.position ?? null;
+                                if (dockSide === null && panelActor.panel?.has_style_class_name) {
+                                    if (panelActor.panel.has_style_class_name('dashtopanelBottom')) dockSide = St.Side.BOTTOM;
+                                    else if (panelActor.panel.has_style_class_name('dashtopanelTop')) dockSide = St.Side.TOP;
+                                    else if (panelActor.panel.has_style_class_name('dashtopanelLeft')) dockSide = St.Side.LEFT;
+                                    else if (panelActor.panel.has_style_class_name('dashtopanelRight')) dockSide = St.Side.RIGHT;
+                                }
+                                dockWindows.push({ rect, actor: panelActor, dockContainer: child, isDock: true, dockSide });
                             }
                         }
                         continue;
