@@ -7,6 +7,7 @@ const GIFT_DROP_AT_TICK = 14;           // Spawn gift midway through animation
 const DELIVERY_COOLDOWN_TICKS = 45;     // ~2.2s brief stroll before next delivery
 const CLIMB_COOLDOWN_TICKS = 14;        // Prevent immediate re-grab after detaching
 const JUMP_COOLDOWN_TICKS = 22;         // Prevent rapid jump-land-jump loops
+const SURFACE_AVOID_TICKS = 100;        // ~5s cooldown before re-using a surface Santa just walked off
 const STUCK_TIMEOUT_TICKS = 140;        // ~7s before trying alternate route
 
 /**
@@ -34,6 +35,8 @@ export class SantaAI {
         this._lastLandingVersion = -1;
         this._forceRetarget = false;
         this._retargetCheckTicks = 0;
+        this._aiTick = 0;
+        this._avoidedSurfaces = new Map();
     }
 
     get isClimbing() {
@@ -56,6 +59,7 @@ export class SantaAI {
         this._escapeWindowTicks = 0;
         this._failedJumpsOnSurface = 0;
         this._lastJumpSurface = null;
+        this._avoidedSurfaces.clear();
     }
 
     destroy() {
@@ -98,6 +102,34 @@ export class SantaAI {
         if (!christmasContext || !christmasContext.enabled) return false;
         if (this._g._typeName !== 'Santa') return false;
         return true;
+    }
+
+    _getSurfaceKey(win) {
+        if (!win) return 'floor';
+        return win.isDock ? (win.actor || 'dock') : (win.metaWindow || win.actor || 'window');
+    }
+
+    _markSurfaceAvoided(win, durationTicks = SURFACE_AVOID_TICKS) {
+        if (!win) return;
+        this._avoidedSurfaces.set(this._getSurfaceKey(win), this._aiTick + durationTicks);
+    }
+
+    _isSurfaceAvoided(win) {
+        if (!win || this._avoidedSurfaces.size === 0) return false;
+        const key = this._getSurfaceKey(win);
+        const expiry = this._avoidedSurfaces.get(key);
+        if (expiry === undefined) return false;
+        if (this._aiTick >= expiry) {
+            this._avoidedSurfaces.delete(key);
+            return false;
+        }
+        return true;
+    }
+
+    _isTreeSurface(win, tree) {
+        if (!win || !tree) return false;
+        if (win.isDock) return !!tree.landedOnDock;
+        return !!(tree.surfaceWindow && win.metaWindow === tree.surfaceWindow);
     }
 
     _isTreeOnSameSurface(tree, landedOnWindow, feetY) {
@@ -207,6 +239,7 @@ export class SantaAI {
             this._targetTree = best;
             this._stuckTicks = 0;
             this._lastProgressDist = Infinity;
+            this._avoidedSurfaces.clear();
             if (best && claims) {
                 claims.set(best, (claims.get(best) || 0) + 1);
             }
@@ -305,6 +338,7 @@ export class SantaAI {
         const g = this._g;
         if (g._state !== State.CLIMBING || !this._climb) return false;
 
+        this._aiTick++;
         if (this._climbCooldown > 0) this._climbCooldown--;
         if (this._deliveryCooldown > 0) this._deliveryCooldown--;
 
@@ -708,6 +742,9 @@ export class SantaAI {
         }
 
         // 3. Otherwise step/hop FORWARD off the edge in walkDir (never bounce backward onto the same window!)
+        if (currentEdgeWin && !this._isTreeSurface(currentEdgeWin, tree)) {
+            this._markSurfaceAvoided(currentEdgeWin, SURFACE_AVOID_TICKS);
+        }
         g._vx = walkDir * WALK_SPEED * 1.45;
         g._vy = 0;
         g._savedFacing = walkDir > 0;
@@ -770,6 +807,7 @@ export class SantaAI {
     updateGroundedAI(windows, landedOnWindow, currentMonitor, christmasContext) {
         if (!this.isActive(christmasContext)) return false;
 
+        this._aiTick++;
         if (this._climbCooldown > 0) this._climbCooldown--;
         if (this._jumpCooldown > 0) this._jumpCooldown--;
         if (this._escapeWindowTicks > 0) this._escapeWindowTicks--;
@@ -782,7 +820,7 @@ export class SantaAI {
         const tree = this._selectTargetTree(christmasContext, landedOnWindow);
         if (!tree) return false;
 
-        const currentSurface = landedOnWindow ? (landedOnWindow.metaWindow || 'dock') : 'floor';
+        const currentSurface = this._getSurfaceKey(landedOnWindow);
         if (this._lastJumpSurface !== null && currentSurface !== this._lastJumpSurface) {
             // Successfully reached a different surface!
             this._failedJumpsOnSurface = 0;
@@ -948,6 +986,13 @@ export class SantaAI {
             // Vertical overlap: Santa must be able to reach the side of this window
             if (r.y + r.height < g._y - 16) continue;
 
+            // Only climb non-tree windows if their roof actually leads toward the tree
+            const isTreeWin = this._isTreeSurface(win, tree);
+            if (!isTreeWin && (this._isSurfaceAvoided(win) ||
+                !this._canSteppingStoneLeadToTree(win, windows, currentMonitor, tree))) {
+                continue;
+            }
+
             // Touching left edge of window?
             const distLeft = Math.abs((g._x + g._displayW) - r.x);
             if (distLeft <= 16) {
@@ -976,6 +1021,79 @@ export class SantaAI {
     }
 
     /**
+     * Checks whether jumping onto or climbing `startWin` can actually lead Santa
+     * to `tree` (directly, via higher stepping-stone jumps, or via climbable window
+     * side edges reachable while standing on a visited surface). Prevents infinite
+     * loops onto dead-end surfaces like the bottom dock when the tree is high above.
+     */
+    _canSteppingStoneLeadToTree(startWin, windows, currentMonitor, tree) {
+        if (!startWin || !tree) return false;
+        if (this._isTreeSurface(startWin, tree)) return true;
+
+        const g = this._g;
+        const actualMaxH = this._getActualMaxJumpHeight();
+        const reachX = g._jumpReachX * 1.1;
+        const maxGapReach = Math.max(g._jumpReachX * 2.0, 180);
+        const halfW = g._displayW / 2;
+
+        const treeWin = (!tree.landedOnDock && tree.surfaceWindow)
+            ? windows.find(w => !w.isDock && w.metaWindow === tree.surfaceWindow) || null
+            : null;
+
+        const visited = new Set([startWin]);
+        const queue = [startWin];
+
+        while (queue.length > 0) {
+            const curr = queue.shift();
+            if (this._isTreeSurface(curr, tree)) return true;
+
+            const cr = curr.rect;
+
+            // Can we jump across/up or drop down from `curr` onto the tree (or its host window)?
+            if (cr.y - tree.feetY <= actualMaxH - 4) {
+                const targetLeft = treeWin ? treeWin.rect.x : (tree.centerX - 16);
+                const targetRight = treeWin ? (treeWin.rect.x + treeWin.rect.width) : (tree.centerX + 16);
+                if (cr.x - maxGapReach <= targetRight && cr.x + cr.width + maxGapReach >= targetLeft) {
+                    return true;
+                }
+            }
+
+            // Explore higher surfaces directly reachable from `curr` without falling back down
+            for (const other of windows) {
+                if (visited.has(other)) continue;
+                const or = other.rect;
+                if (or.y - g._displayH < currentMonitor.y) continue;
+
+                const heightAbove = cr.y - or.y;
+
+                // Transition A: Jump upward from `curr` onto `other`
+                const canJumpToOther = (heightAbove > 12 && heightAbove <= actualMaxH - 6) &&
+                    (or.x - reachX <= cr.x + cr.width && or.x + or.width + reachX >= cr.x);
+
+                // Transition B: Touch and climb `other`'s vertical side edge while standing on `curr`
+                let canClimbOther = false;
+                if (!other.isDock && other.metaWindow &&
+                    or.y < cr.y - 16 &&
+                    or.y + or.height >= (cr.y - g._displayH) - 16) {
+                    const leftEdgeReachable =
+                        or.x >= (cr.x + halfW - 16) && or.x <= (cr.x + cr.width + halfW + 16);
+                    const rightEdge = or.x + or.width;
+                    const rightEdgeReachable =
+                        rightEdge >= (cr.x - halfW - 16) && rightEdge <= (cr.x + cr.width - halfW + 16);
+                    canClimbOther = leftEdgeReachable || rightEdgeReachable;
+                }
+
+                if (canJumpToOther || canClimbOther) {
+                    visited.add(other);
+                    queue.push(other);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Finds a window above Santa that is genuinely reachable via a discrete jump
      * and gets him closer to the tree.
      */
@@ -1001,9 +1119,11 @@ export class SantaAI {
             // Horizontally reachable?
             if (feetX < r.x - reachX || feetX > r.x + r.width + reachX) continue;
 
-            const isTreeWin = (!win.isDock && tree.surfaceWindow && win.metaWindow === tree.surfaceWindow) ||
-                (win.isDock && tree.landedOnDock);
+            const isTreeWin = this._isTreeSurface(win, tree);
             if (isTreeWin) return win; // Highest priority!
+
+            if (this._isSurfaceAvoided(win)) continue;
+            if (!this._canSteppingStoneLeadToTree(win, windows, currentMonitor, tree)) continue;
 
             // Otherwise prefer stepping-stone windows closer to the tree
             const closestX = Math.max(r.x, Math.min(r.x + r.width, tree.centerX));
@@ -1039,8 +1159,11 @@ export class SantaAI {
             if (r.y >= feetY - 16) continue;
             if (r.y - g._displayH < currentMonitor.y) continue;
 
-            const isTreeWin = (!win.isDock && tree.surfaceWindow === win.metaWindow) ||
-                (win.isDock && tree.landedOnDock);
+            const isTreeWin = this._isTreeSurface(win, tree);
+            if (!isTreeWin && (this._isSurfaceAvoided(win) ||
+                !this._canSteppingStoneLeadToTree(win, windows, currentMonitor, tree))) {
+                continue;
+            }
 
             // Option A: Non-dock window's vertical edge reaches down to our level -> walk to its side & climb it!
             const sideReachableFromHere = !win.isDock && (r.y + r.height >= g._y - 16);
