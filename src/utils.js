@@ -1,4 +1,7 @@
+import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export const UPDATE_INTERVAL_MS = 50; // Update loop runs every 50ms (~20 FPS)
@@ -178,5 +181,56 @@ export function keepBelowTopPanel(actor) {
             return;
         }
         prev = prev.get_previous_sibling();
+    }
+}
+
+/**
+ * Converts a decoded GdkPixbuf into a GPU-backed St.ImageContent texture,
+ * handling the GNOME 48+ CoglContext signature change cleanly across GNOME 45–51.
+ */
+export function createImageContentFromPixbuf(pixbuf) {
+    if (!pixbuf) return null;
+
+    const width = pixbuf.get_width();
+    const height = pixbuf.get_height();
+    const rowstride = pixbuf.get_rowstride();
+    const pixelFormat = pixbuf.get_has_alpha()
+        ? Cogl.PixelFormat.RGBA_8888
+        : Cogl.PixelFormat.RGB_888;
+    const pixelBytes = pixbuf.read_pixel_bytes();
+
+    const imageContent = new St.ImageContent({
+        preferred_width: width,
+        preferred_height: height,
+    });
+
+    // GNOME 48+ requires CoglContext as the 1st argument to set_bytes() (6 args vs 5 in 45–47)
+    if (St.ImageContent.prototype.set_bytes.length >= 6) {
+        const coglContext = global.stage.context?.get_backend?.()?.get_cogl_context?.()
+            ?? global.stage.get_context?.()?.get_backend?.()?.get_cogl_context?.();
+        imageContent.set_bytes(coglContext, pixelBytes, pixelFormat, width, height, rowstride);
+    } else {
+        imageContent.set_bytes(pixelBytes, pixelFormat, width, height, rowstride);
+    }
+
+    return imageContent;
+}
+
+/**
+ * Applies pixel-crisp (NEAREST) or smooth (TRILINEAR/LINEAR) content scaling
+ * filters to a Clutter.Actor displaying an St.ImageContent sprite.
+ */
+export function applySpriteScalingFilters(actor, mode = 'crisp') {
+    if (!actor) return;
+    if (mode === 'smooth') {
+        actor.set_content_scaling_filters(
+            Clutter.ScalingFilter.TRILINEAR,
+            Clutter.ScalingFilter.LINEAR
+        );
+    } else {
+        actor.set_content_scaling_filters(
+            Clutter.ScalingFilter.NEAREST,
+            Clutter.ScalingFilter.NEAREST
+        );
     }
 }

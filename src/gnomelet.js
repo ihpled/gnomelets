@@ -15,6 +15,7 @@ import {
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
     setChildBelowSiblingSafe,
+    applySpriteScalingFilters,
     UPDATE_INTERVAL_MS
 } from './utils.js';
 import { SantaAI } from './santaAI.js';
@@ -55,22 +56,23 @@ export const Gnomelet = GObject.registerClass(
             this._frameImages = frameImages;
 
             // --- Dimensions and Scale ---
-            // Calculate initial dimensions accounting for interface scale
-            let iconSize = this._updateDimensions();
+            this._updateDimensions();
 
             this._santaAI.clearTransientState();
             this._lastLandedWindow = null;
             this._randomizeStartPos();
 
-            // --- Actor Setup (St.Icon) ---
-            // NOTE: St.Icon handles scaling better when using only icon_size.
-            // We avoid explicit width/height to prevent conflicts with internal icon management.
-            this._icon = new St.Icon({
+            // --- Actor Setup (Clutter.Actor + St.ImageContent) ---
+            // Uses explicit Clutter scaling filters (NEAREST for crisp pixel art) instead of St.Icon's
+            // TextureCache bilinear scaling.
+            this._sprite = new Clutter.Actor({
                 visible: true,
                 reactive: false,
-                icon_size: iconSize,
-                style: 'padding: 0px; object-fit: fill;',
+                width: this._displayW,
+                height: this._displayH,
+                content_gravity: Clutter.ContentGravity.RESIZE_FILL,
             });
+            this.updateScalingFilter();
 
             this.actor = new St.Widget({
                 visible: true,
@@ -78,11 +80,11 @@ export const Gnomelet = GObject.registerClass(
                 layout_manager: new Clutter.BinLayout(),
             });
             this.actor._gnomeletsOwned = true;
-            this.actor.add_child(this._icon);
+            this.actor.add_child(this._sprite);
 
             // Set initial frame content
             if (this._frameImages.length > 0 && this._frameImages[0]) {
-                this._icon.set_gicon(this._frameImages[0]);
+                this._sprite.set_content(this._frameImages[0]);
             }
 
             this.actor._delegate = this; // Fix for DND source identification
@@ -115,27 +117,12 @@ export const Gnomelet = GObject.registerClass(
         }
 
         /**
-         * Calculates dimensions based on settings and interface scale.
-         * Returns the icon_size parameter to be used for St.Icon.
+         * Calculates display dimensions based on settings and frame aspect ratio.
          */
         _updateDimensions() {
             const settingsScale = this._settings.get_int('gnomelet-scale');
-            const themeContext = St.ThemeContext.get_for_stage(global.stage);
-            const interfaceScale = themeContext ? themeContext.scale_factor : 1;
-
-            // St.Icon applies the interface scale to the rendered size.
-            // To ensure the visual size matches our expected logical size (settingsScale),
-            // we must divide by the interface scale.
-            let iconSizeParam = Math.floor(settingsScale / interfaceScale);
-            if (iconSizeParam < 1) iconSizeParam = 1;
-
-            // The actual visual height will be iconSizeParam * interfaceScale
-            this._displayH = iconSizeParam * interfaceScale;
-
-            // Update width based on aspect ratio
-            this._displayW = Math.floor(this._displayH * (this._frameWidth / this._frameHeight));
-
-            return iconSizeParam;
+            this._displayH = Math.max(1, settingsScale);
+            this._displayW = Math.max(1, Math.round(this._displayH * (this._frameWidth / this._frameHeight)));
         }
 
         /**
@@ -144,14 +131,21 @@ export const Gnomelet = GObject.registerClass(
         updateScale() {
             let oldH = this._displayH;
 
-            let iconSize = this._updateDimensions();
+            this._updateDimensions();
 
-            // Update the visual size of the icon
-            this._icon.set_icon_size(iconSize);
+            // Update the visual size of the sprite actor
+            this._sprite.set_size(this._displayW, this._displayH);
 
             // Adjust Y position so feet stay at the same ground level
             this._y = this._y + oldH - this._displayH;
-            this.actor.set_position(this._x, this._y);
+            this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
+        }
+
+        /**
+         * Updates the Clutter content scaling filter ('crisp' vs 'smooth').
+         */
+        updateScalingFilter() {
+            applySpriteScalingFilters(this._sprite, this._settings.get_string('scaling-filter'));
         }
 
         /**
@@ -267,8 +261,8 @@ export const Gnomelet = GObject.registerClass(
             this.actor.opacity = 255;
 
             // Re-apply correct facing (scale_x)
-            this._icon.set_pivot_point(0.5, 0.5);
-            this._icon.scale_x = this.facingRight ? 1 : -1;
+            this._sprite.set_pivot_point(0.5, 0.5);
+            this._sprite.scale_x = this.facingRight ? 1 : -1;
 
             this._state = State.FALLING;
             this._santaAI.onDragged();
@@ -760,7 +754,7 @@ export const Gnomelet = GObject.registerClass(
             // In 'per-character' mode keep the same identity; in 'random' mode pick a random selected type
             if (this._resourceProvider) {
                 const keepType = this._settings.get_string('gnomelet-spawn-mode') === 'per-character';
-                let res = keepType ? this._resourceProvider(this._typeName) : this._resourceProvider();
+                let res = keepType ? this._resourceProvider(this._typeName) : this._resourceProvider(null, this);
                 if (res) {
                     this._typeName = res.type;
                     this._frameImages = res.frames;
@@ -879,15 +873,15 @@ export const Gnomelet = GObject.registerClass(
             this._lastFacing = this.facingRight;
 
             if (this._frameImages && this._frameImages[frameIndex]) {
-                this._icon.set_gicon(this._frameImages[frameIndex]);
+                this._sprite.set_content(this._frameImages[frameIndex]);
             }
 
             // Horizontal mirroring
-            this._icon.set_pivot_point(0.5, 0.5);
+            this._sprite.set_pivot_point(0.5, 0.5);
             if (this.facingRight) {
-                this._icon.scale_x = 1;
+                this._sprite.scale_x = 1;
             } else {
-                this._icon.scale_x = -1;
+                this._sprite.scale_x = -1;
             }
         }
 
@@ -911,9 +905,10 @@ export const Gnomelet = GObject.registerClass(
                 this._santaAI = null;
             }
 
-            if (this._icon) {
-                this._icon.destroy();
-                this._icon = null;
+            if (this._sprite) {
+                this._sprite.set_content(null);
+                this._sprite.destroy();
+                this._sprite = null;
             }
 
             if (this.actor) {

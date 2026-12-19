@@ -14,8 +14,25 @@ import {
     isWindowActorDestroyed,
     resolveEffectiveFocusWindow,
     setChildAboveSiblingSafe,
+    createImageContentFromPixbuf,
     UPDATE_INTERVAL_MS,
 } from './utils.js';
+
+const VALID_SPAWN_RATES = new Set(['low', 'medium', 'high', 'always']);
+const SPAWN_RATE_WEIGHTS = {
+    low: 1,
+    medium: 3,
+    high: 6,
+    always: 10,
+};
+// Priority 1 (Highest) -> 5 (Lowest)
+const PRIORITY_WEIGHTS = {
+    1: 16,
+    2: 8,
+    3: 4,
+    4: 2,
+    5: 1,
+};
 
 /**
  * GnomeletManager Class
@@ -31,8 +48,9 @@ export const GnomeletManager = GObject.registerClass(
             this._timerId = 0;
             this._cancellable = null;
 
-            // Resource cache: { [type: string]: { frames: GIcon[], w: int, h: int } }
+            // Resource cache: { [type: string]: { frames: St.ImageContent[], w: int, h: int } }
             this._resources = {};
+            this._loadingTypes = new Map();
             this._failedTypes = new Set();
             this._cacheFile = GLib.build_filenamev([GLib.get_user_cache_dir(), 'gnomelets-state.json']);
             this._pendingState = null;
@@ -92,6 +110,39 @@ export const GnomeletManager = GObject.registerClass(
             }
         }
 
+        _getSpawnRules() {
+            try {
+                const raw = this._settings.get_string('gnomelet-spawn-rules');
+                const parsed = raw ? JSON.parse(raw) : {};
+                return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+            } catch (_e) {
+                return {};
+            }
+        }
+
+        _getRuleForType(typeName, rulesMap = null) {
+            const rules = rulesMap || this._getSpawnRules();
+            const entry = rules[typeName];
+            if (!entry || typeof entry !== 'object') {
+                return { maxCount: 0, spawnRate: 'medium', priority: 3 };
+            }
+            const maxRaw = Number.isFinite(entry.maxCount) ? Math.floor(entry.maxCount) : 0;
+            const maxCount = Math.max(0, Math.min(20, maxRaw));
+            const spawnRate = VALID_SPAWN_RATES.has(entry.spawnRate) ? entry.spawnRate : 'medium';
+            const prioRaw = Number.isFinite(entry.priority) ? Math.floor(entry.priority) : 3;
+            const priority = Math.max(1, Math.min(5, prioRaw));
+            return { maxCount, spawnRate, priority };
+        }
+
+        _getActiveTypeCounts(excludeGnomelet = null) {
+            const counts = new Map();
+            for (const p of this._gnomelets) {
+                if (p === excludeGnomelet) continue;
+                counts.set(p._typeName, (counts.get(p._typeName) || 0) + 1);
+            }
+            return counts;
+        }
+
         _getDesiredTypesList() {
             const mode = this._settings.get_string('gnomelet-spawn-mode');
             if (mode === 'per-character') {
@@ -115,8 +166,11 @@ export const GnomeletManager = GObject.registerClass(
 
             const loadType = async (typeName) => {
                 if (this._resources[typeName] || this._failedTypes.has(typeName)) return; // Already loaded or missing
+                if (this._loadingTypes.has(typeName)) {
+                    return this._loadingTypes.get(typeName);
+                }
 
-                return new Promise((resolve) => {
+                const promise = new Promise((resolve) => {
                     this._resolveImageFolderAsync(typeName, async (typeDir) => {
                         if (!typeDir) {
                             this._failedTypes.add(typeName);
@@ -139,11 +193,16 @@ export const GnomeletManager = GObject.registerClass(
                                             try {
                                                 let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
                                                 stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                                                const imageContent = createImageContentFromPixbuf(pixbuf);
+                                                if (!imageContent) {
+                                                    r({ valid: false });
+                                                    return;
+                                                }
                                                 r({
                                                     valid: true,
                                                     w: pixbuf.get_width(),
                                                     h: pixbuf.get_height(),
-                                                    icon: new Gio.FileIcon({ file: imgFile })
+                                                    content: imageContent,
                                                 });
                                             } catch (e) {
                                                 try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (err) { }
@@ -163,7 +222,7 @@ export const GnomeletManager = GObject.registerClass(
                         let results = await Promise.all(promises);
                         for (let res of results) {
                             if (res && res.valid) {
-                                frames.push(res.icon);
+                                frames.push(res.content);
                                 if (frameW === 0) {
                                     frameW = res.w;
                                     frameH = res.h;
@@ -182,7 +241,12 @@ export const GnomeletManager = GObject.registerClass(
                         }
                         resolve();
                     });
+                }).finally(() => {
+                    this._loadingTypes.delete(typeName);
                 });
+
+                this._loadingTypes.set(typeName, promise);
+                return promise;
             };
 
             // Load all selected types
@@ -312,6 +376,7 @@ export const GnomeletManager = GObject.registerClass(
         _onSettingsChanged(settings, key) {
             if (key === 'gnomelet-count') this._updateCount();
             else if (key === 'gnomelet-scale') this._updateScale();
+            else if (key === 'scaling-filter') this._updateScalingFilter();
             else if (key === 'gnomelet-type') {
                 if (this._settings.get_string('gnomelet-spawn-mode') === 'random') {
                     // Trigger async load and reset
@@ -326,6 +391,10 @@ export const GnomeletManager = GObject.registerClass(
                     this._loadResourcesAndSpawn(false, true);
                 }
                 if (this._christmasProps) this._christmasProps.syncState();
+            } else if (key === 'gnomelet-spawn-rules') {
+                if (this._settings.get_string('gnomelet-spawn-mode') === 'random') {
+                    this._syncRandomModeRules();
+                }
             } else if (key === 'reset-trigger') {
                 this._hardReset();
             } else if (key === 'is-enabled') {
@@ -385,6 +454,7 @@ export const GnomeletManager = GObject.registerClass(
                 this._snowManager = null;
             }
             this._resources = {};
+            this._loadingTypes.clear();
             this._failedTypes.clear();
             this._windows = [];
             this._cachedDocks = [];
@@ -439,6 +509,15 @@ export const GnomeletManager = GObject.registerClass(
             }
         }
 
+        _updateScalingFilter() {
+            for (let p of this._gnomelets) {
+                p.updateScalingFilter();
+            }
+            if (this._christmasProps) {
+                this._christmasProps.updateScalingFilter();
+            }
+        }
+
         _updateJumpPower() {
             for (let p of this._gnomelets) {
                 p.updateJumpPower();
@@ -463,11 +542,14 @@ export const GnomeletManager = GObject.registerClass(
         }
 
         /**
-         * Adds or removes characters based on settings count.
+         * Picks a resource either by exact `typeName`, or in Random mode honoring
+         * per-type maxCount limits, spawnRate weights ('low'/'medium'/'high'/'always'),
+         * and priority levels (1 = highest .. 5 = lowest).
          */
-        _pickResource(typeName = null) {
-            if (typeName && this._resources[typeName]) {
-                let res = this._resources[typeName];
+        _pickResource(typeName = null, excludeGnomelet = null, countOverrides = null) {
+            if (typeName) {
+                const res = this._resources[typeName];
+                if (!res) return null;
                 return { type: typeName, frames: res.frames, w: res.w, h: res.h };
             }
 
@@ -480,9 +562,138 @@ export const GnomeletManager = GObject.registerClass(
             // If none of selected are loaded just return null.
             if (valid.length === 0) return null;
 
-            let t = valid[Math.floor(Math.random() * valid.length)];
-            let res = this._resources[t];
-            return { type: t, frames: res.frames, w: res.w, h: res.h };
+            const counts = countOverrides || this._getActiveTypeCounts(excludeGnomelet);
+            const rulesMap = this._getSpawnRules();
+
+            // Enforce per-type maxCount (0 = unlimited)
+            const eligible = [];
+            for (const t of valid) {
+                const rule = this._getRuleForType(t, rulesMap);
+                const cur = counts.get(t) || 0;
+                if (rule.maxCount === 0 || cur < rule.maxCount) {
+                    eligible.push({ type: t, rule, cur });
+                }
+            }
+            if (eligible.length === 0) return null;
+
+            // Phase 1: Guaranteed 'always' types below their target (maxCount, or 1 if unlimited),
+            // claimed in strict priority order (1 -> 5).
+            const alwaysPending = eligible.filter(e => {
+                if (e.rule.spawnRate !== 'always') return false;
+                const target = e.rule.maxCount > 0 ? e.rule.maxCount : 1;
+                return e.cur < target;
+            });
+            if (alwaysPending.length > 0) {
+                let bestPrio = 5;
+                for (const e of alwaysPending) {
+                    if (e.rule.priority < bestPrio) bestPrio = e.rule.priority;
+                }
+                const topTier = alwaysPending.filter(e => e.rule.priority === bestPrio);
+                const chosen = topTier[Math.floor(Math.random() * topTier.length)];
+                const res = this._resources[chosen.type];
+                return { type: chosen.type, frames: res.frames, w: res.w, h: res.h };
+            }
+
+            // Phase 2: Weighted draw combining spawnRate and priority multiplier
+            let totalWeight = 0;
+            const weighted = eligible.map(e => {
+                const rateW = SPAWN_RATE_WEIGHTS[e.rule.spawnRate] ?? 3;
+                const prioW = PRIORITY_WEIGHTS[e.rule.priority] ?? 4;
+                const w = rateW * prioW;
+                totalWeight += w;
+                return { type: e.type, w };
+            });
+
+            let roll = Math.random() * totalWeight;
+            let chosenType = weighted[weighted.length - 1].type;
+            for (const item of weighted) {
+                roll -= item.w;
+                if (roll <= 0) {
+                    chosenType = item.type;
+                    break;
+                }
+            }
+
+            const res = this._resources[chosenType];
+            return { type: chosenType, frames: res.frames, w: res.w, h: res.h };
+        }
+
+        /**
+         * Live-applies updated per-type spawn rules in Random mode:
+         * trims any type exceeding its new maxCount, allows higher-priority 'always'
+         * types to displace lower-priority gnomelets when at capacity, and fills open slots.
+         */
+        _syncRandomModeRules() {
+            if (this._isPaused) return;
+            if (!this._cancellable || this._cancellable.is_cancelled()) return;
+            if (this._settings.get_string('gnomelet-spawn-mode') !== 'random') return;
+
+            const rulesMap = this._getSpawnRules();
+            const currentByType = new Map();
+            for (const p of this._gnomelets) {
+                if (!currentByType.has(p._typeName)) currentByType.set(p._typeName, []);
+                currentByType.get(p._typeName).push(p);
+            }
+
+            // 1. Trim any type currently exceeding its maxCount
+            const toRemove = new Set();
+            for (const [type, list] of currentByType.entries()) {
+                const rule = this._getRuleForType(type, rulesMap);
+                if (rule.maxCount > 0 && list.length > rule.maxCount) {
+                    const excess = list.length - rule.maxCount;
+                    for (let i = 0; i < excess; i++) {
+                        const victim = list.pop();
+                        victim.destroy();
+                        toRemove.add(victim);
+                    }
+                }
+            }
+            if (toRemove.size > 0) {
+                this._gnomelets = this._gnomelets.filter(p => !toRemove.has(p));
+            }
+
+            // 2. If overall cap is full, let higher-priority pending 'always' types displace strictly lower-priority ones
+            const cap = this._settings.get_int('gnomelet-count');
+            let selectedTypes = this._settings.get_strv('gnomelet-type');
+            if (!selectedTypes || selectedTypes.length === 0) selectedTypes = ['Santa'];
+            const validSelected = selectedTypes.filter(t => this._resources[t]);
+            const counts = this._getActiveTypeCounts();
+
+            const pendingAlways = [];
+            for (const t of validSelected) {
+                const r = this._getRuleForType(t, rulesMap);
+                if (r.spawnRate !== 'always') continue;
+                const target = r.maxCount > 0 ? r.maxCount : 1;
+                const missing = target - (counts.get(t) || 0);
+                for (let k = 0; k < missing; k++) {
+                    pendingAlways.push({ type: t, priority: r.priority });
+                }
+            }
+            pendingAlways.sort((a, b) => a.priority - b.priority);
+
+            for (const needed of pendingAlways) {
+                if (this._gnomelets.length < cap) break;
+                // Find a strictly lower-priority (larger priority number) gnomelet to displace
+                let victimIdx = -1;
+                let worstPrio = needed.priority;
+                for (let i = this._gnomelets.length - 1; i >= 0; i--) {
+                    const g = this._gnomelets[i];
+                    const r = this._getRuleForType(g._typeName, rulesMap);
+                    if (r.priority > worstPrio) {
+                        worstPrio = r.priority;
+                        victimIdx = i;
+                    }
+                }
+                if (victimIdx !== -1) {
+                    const [victim] = this._gnomelets.splice(victimIdx, 1);
+                    victim.destroy();
+                } else {
+                    break;
+                }
+            }
+
+            // 3. Fill any open slots up to overall cap respecting all rules
+            this._updateCount();
         }
 
         /**
@@ -498,17 +709,31 @@ export const GnomeletManager = GObject.registerClass(
             let current = this._gnomelets.length;
 
             if (count > current) {
+                const provider = (t, exclude = null) => this._pickResource(t, exclude);
                 for (let i = 0; i < (count - current); i++) {
                     let res = this._pickResource();
                     if (!res) break;
-                    // Bind resource provider
-                    let provider = (t) => this._pickResource(t);
                     this._gnomelets.push(new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider));
                 }
             } else if (count < current) {
-                for (let i = 0; i < (current - count); i++) {
-                    let p = this._gnomelets.pop();
-                    p.destroy();
+                // Remove lowest-priority / non-'always' gnomelets first so high-priority types stay on screen
+                const rulesMap = this._getSpawnRules();
+                const toDrop = current - count;
+                for (let i = 0; i < toDrop; i++) {
+                    if (this._gnomelets.length === 0) break;
+                    let victimIdx = this._gnomelets.length - 1;
+                    let bestScore = -1;
+                    for (let j = this._gnomelets.length - 1; j >= 0; j--) {
+                        const r = this._getRuleForType(this._gnomelets[j]._typeName, rulesMap);
+                        // Higher score = remove first (lower priority number = higher priority -> smaller score)
+                        const score = r.priority * 10 + (r.spawnRate === 'always' ? 0 : 5);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            victimIdx = j;
+                        }
+                    }
+                    const [victim] = this._gnomelets.splice(victimIdx, 1);
+                    victim.destroy();
                 }
             }
         }
@@ -546,7 +771,7 @@ export const GnomeletManager = GObject.registerClass(
             }
 
             // 2. Spawn missing gnomelets for each desired type
-            const provider = (t) => this._pickResource(t);
+            const provider = (t, exclude = null) => this._pickResource(t, exclude);
             for (const [type, desiredRaw] of Object.entries(desiredCounts)) {
                 const desired = Math.max(0, Math.min(20, desiredRaw || 0));
                 const existingCount = (currentByType.get(type) || []).length;
@@ -570,7 +795,7 @@ export const GnomeletManager = GObject.registerClass(
             const stateToUse = savedState || this._pendingState;
             this._pendingState = null;
 
-            const provider = (t) => this._pickResource(t);
+            const provider = (t, exclude = null) => this._pickResource(t, exclude);
 
             if (mode === 'per-character') {
                 const desiredCounts = this._getPerCharacterCounts();
@@ -618,8 +843,10 @@ export const GnomeletManager = GObject.registerClass(
             let count = this._settings.get_int('gnomelet-count');
 
             // Ensure we have at least one resource loaded
-            let res = this._pickResource();
-            if (!res) {
+            let selectedTypes = this._settings.get_strv('gnomelet-type');
+            if (!selectedTypes || selectedTypes.length === 0) selectedTypes = ['Santa'];
+            const validSelected = selectedTypes.filter(t => this._resources[t]);
+            if (validSelected.length === 0) {
                 if (allowReload) {
                     this._pendingState = stateToUse;
                     this._loadResourcesAndSpawn(false);
@@ -629,20 +856,58 @@ export const GnomeletManager = GObject.registerClass(
 
             if (this._gnomelets.length > 0) this._destroyGnomelets();
 
+            const rulesMap = this._getSpawnRules();
+            const validSet = new Set(validSelected);
+            const spawnedCounts = new Map();
+
+            // Reserve saved entries by type so restored positions still honor maxCount and 'always' priority
+            const savedPool = new Map();
+            if (Array.isArray(stateToUse)) {
+                for (const entry of stateToUse) {
+                    if (!entry || !entry.type || !validSet.has(entry.type)) continue;
+                    if (!savedPool.has(entry.type)) savedPool.set(entry.type, []);
+                    savedPool.get(entry.type).push(entry);
+                }
+            }
+
             for (let i = 0; i < count; i++) {
-                // Priority: Saved Type -> Random
-                let specificType = null;
-                if (stateToUse && stateToUse[i] && stateToUse[i].type) {
-                    specificType = stateToUse[i].type;
+                // First, let _pickResource guarantee any pending 'always' types by priority
+                let instanceRes = null;
+                let matchedSaved = null;
+
+                // Check if any 'always' type is still pending before reusing a non-'always' saved slot
+                const hasPendingAlways = validSelected.some(t => {
+                    const r = this._getRuleForType(t, rulesMap);
+                    if (r.spawnRate !== 'always') return false;
+                    const target = r.maxCount > 0 ? r.maxCount : 1;
+                    return (spawnedCounts.get(t) || 0) < target;
+                });
+
+                if (!hasPendingAlways && stateToUse && stateToUse[i] && stateToUse[i].type && validSet.has(stateToUse[i].type)) {
+                    const st = stateToUse[i].type;
+                    const r = this._getRuleForType(st, rulesMap);
+                    const cur = spawnedCounts.get(st) || 0;
+                    if (r.maxCount === 0 || cur < r.maxCount) {
+                        instanceRes = this._pickResource(st);
+                        matchedSaved = stateToUse[i];
+                    }
                 }
 
-                let instanceRes = this._pickResource(specificType);
+                if (!instanceRes) {
+                    instanceRes = this._pickResource(null, null, spawnedCounts);
+                    if (instanceRes) {
+                        const list = savedPool.get(instanceRes.type);
+                        if (list && list.length > 0) {
+                            matchedSaved = list.shift();
+                        }
+                    }
+                }
 
-                if (!instanceRes) instanceRes = this._pickResource(); // Fallback if somehow both failed (e.g. valid types empty)
                 if (!instanceRes) break;
 
+                spawnedCounts.set(instanceRes.type, (spawnedCounts.get(instanceRes.type) || 0) + 1);
                 let p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider);
-                if (stateToUse && stateToUse[i]) p.deserialize(stateToUse[i]);
+                if (matchedSaved) p.deserialize(matchedSaved);
                 this._gnomelets.push(p);
             }
         }

@@ -50,6 +50,11 @@
       <summary>Per-Character Gnomelet Counts</summary>
       <description>Exact number of gnomelets to spawn for each character when spawn mode is 'per-character'.</description>
     </key>
+    <key name="gnomelet-spawn-rules" type="s">
+      <default>'{}'</default>
+      <summary>Per-Type Spawn Rules</summary>
+      <description>JSON map of character names to optional { maxCount, spawnRate, priority } rules used in Random mode.</description>
+    </key>
     <key name="gnomelet-count" type="i">
       <default>5</default>
       <summary>Number of Gnomelets</summary>
@@ -59,6 +64,15 @@
       <default>64</default>
       <summary>Gnomelet Scale</summary>
       <description>The target height of the gnomelet in pixels.</description>
+    </key>
+    <key name="scaling-filter" type="s">
+      <choices>
+        <choice value="crisp"/>
+        <choice value="smooth"/>
+      </choices>
+      <default>'crisp'</default>
+      <summary>Scaling Filter</summary>
+      <description>Image interpolation filter used when scaling sprites: 'crisp' (nearest-neighbor for sharp pixel art) or 'smooth' (linear/trilinear).</description>
     </key>
     <key name="reset-trigger" type="b">
       <default>false</default>

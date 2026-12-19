@@ -57,6 +57,7 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
 
         // Track per-character widgets so toggling mode updates UI cleanly
         const charControls = [];
+        let isUpdatingSpins = false;
 
         const readCharCounts = () => {
             try {
@@ -67,16 +68,79 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
         };
 
         const writeCharCounts = (counts) => {
-            settings.set_value('gnomelet-character-counts', new GLib.Variant('a{si}', counts));
+            const available = new Set(charControls.map(c => c.type));
+            const cleaned = {};
+            for (const [k, v] of Object.entries(counts)) {
+                if (v > 0 && (available.size === 0 || available.has(k))) {
+                    cleaned[k] = v;
+                }
+            }
+            settings.set_value('gnomelet-character-counts', new GLib.Variant('a{si}', cleaned));
+        };
+
+        const RATE_VALUES = ['low', 'medium', 'high', 'always'];
+        const RATE_LABELS = ['Low', 'Medium', 'High', 'Always'];
+        const PRIO_LABELS = ['1 (Highest)', '2 (High)', '3 (Normal)', '4 (Low)', '5 (Lowest)'];
+
+        const readSpawnRules = () => {
+            try {
+                const raw = settings.get_string('gnomelet-spawn-rules');
+                const parsed = raw ? JSON.parse(raw) : {};
+                return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+            } catch (_e) {
+                return {};
+            }
+        };
+
+        const getNormalizedRule = (rulesMap, type) => {
+            const entry = rulesMap[type];
+            if (!entry || typeof entry !== 'object') {
+                return { maxCount: 0, spawnRate: 'medium', priority: 3 };
+            }
+            const maxCount = Math.max(0, Math.min(20, Number.isFinite(entry.maxCount) ? Math.floor(entry.maxCount) : 0));
+            const spawnRate = RATE_VALUES.includes(entry.spawnRate) ? entry.spawnRate : 'medium';
+            const priority = Math.max(1, Math.min(5, Number.isFinite(entry.priority) ? Math.floor(entry.priority) : 3));
+            return { maxCount, spawnRate, priority };
+        };
+
+        const isDefaultRule = (r) => r.maxCount === 0 && r.spawnRate === 'medium' && r.priority === 3;
+
+        const writeSpawnRules = (rulesMap) => {
+            const available = new Set(charControls.map(c => c.type));
+            const cleaned = {};
+            for (const [k, v] of Object.entries(rulesMap)) {
+                if (available.size > 0 && !available.has(k)) continue;
+                const norm = getNormalizedRule({ [k]: v }, k);
+                if (!isDefaultRule(norm)) {
+                    cleaned[k] = norm;
+                }
+            }
+            settings.set_string('gnomelet-spawn-rules', JSON.stringify(cleaned));
+        };
+
+        const formatRuleSubtitle = (rule) => {
+            if (isDefaultRule(rule)) return '';
+            const parts = [];
+            if (rule.maxCount > 0) parts.push(`Max: ${rule.maxCount}`);
+            if (rule.spawnRate !== 'medium') {
+                const label = RATE_LABELS[RATE_VALUES.indexOf(rule.spawnRate)] || rule.spawnRate;
+                parts.push(`Rate: ${label}`);
+            }
+            if (rule.priority !== 3) parts.push(`Priority: ${rule.priority}`);
+            return parts.join(' · ');
         };
 
         const updateModeUI = () => {
             const isPerChar = settings.get_string('gnomelet-spawn-mode') === 'per-character';
             countRow.visible = !isPerChar;
+            const rulesMap = isPerChar ? {} : readSpawnRules();
 
             for (const ctrl of charControls) {
                 ctrl.check.visible = !isPerChar;
+                ctrl.rulesBtn.visible = !isPerChar;
+                ctrl.rulesBtn.sensitive = ctrl.check.active;
                 ctrl.spin.visible = isPerChar;
+                ctrl.row.subtitle = isPerChar ? '' : formatRuleSubtitle(getNormalizedRule(rulesMap, ctrl.type));
             }
 
             if (isPerChar) {
@@ -90,7 +154,7 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                 }
                 charExpander.subtitle = `Set how many of each character to display (total: ${total})`;
             } else {
-                charExpander.subtitle = 'Select which gnomelets to display';
+                charExpander.subtitle = 'Select characters and optional per-type limits, rates &amp; priorities';
             }
         };
 
@@ -115,8 +179,13 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                         counts[t] = 1;
                     }
                     writeCharCounts(counts);
-                    for (const ctrl of charControls) {
-                        ctrl.spin.set_value(counts[ctrl.type] || 0);
+                    isUpdatingSpins = true;
+                    try {
+                        for (const ctrl of charControls) {
+                            ctrl.spin.set_value(counts[ctrl.type] || 0);
+                        }
+                    } finally {
+                        isUpdatingSpins = false;
                     }
                 }
             }
@@ -144,6 +213,7 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                     let currentTypes = settings.get_strv('gnomelet-type');
                     let selectedSet = new Set(currentTypes);
                     let charCounts = readCharCounts();
+                    let spawnRules = readSpawnRules();
 
                     types.forEach(type => {
                         const row = new Adw.ActionRow({ title: type });
@@ -151,6 +221,121 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                         const check = new Gtk.CheckButton({
                             active: selectedSet.has(type),
                             valign: Gtk.Align.CENTER,
+                        });
+
+                        // Per-type spawn rules popover (Random mode: max count, spawn rate, priority)
+                        const initialRule = getNormalizedRule(spawnRules, type);
+                        const popBox = new Gtk.Box({
+                            orientation: Gtk.Orientation.VERTICAL,
+                            spacing: 10,
+                            margin_top: 12,
+                            margin_bottom: 12,
+                            margin_start: 12,
+                            margin_end: 12,
+                        });
+
+                        const popTitle = new Gtk.Label({
+                            label: `${type} Spawn Rules`,
+                            xalign: 0,
+                            css_classes: ['heading'],
+                        });
+                        popBox.append(popTitle);
+
+                        const grid = new Gtk.Grid({
+                            column_spacing: 12,
+                            row_spacing: 8,
+                        });
+
+                        const maxLabel = new Gtk.Label({
+                            label: 'Max Count (0 = ∞)',
+                            xalign: 0,
+                        });
+                        const maxSpin = new Gtk.SpinButton({
+                            adjustment: new Gtk.Adjustment({
+                                lower: 0,
+                                upper: 20,
+                                step_increment: 1,
+                            }),
+                            value: initialRule.maxCount,
+                            numeric: true,
+                            halign: Gtk.Align.END,
+                        });
+
+                        const rateLabel = new Gtk.Label({
+                            label: 'Spawn Rate',
+                            xalign: 0,
+                        });
+                        const rateDrop = new Gtk.DropDown({
+                            model: new Gtk.StringList({ strings: RATE_LABELS }),
+                            selected: Math.max(0, RATE_VALUES.indexOf(initialRule.spawnRate)),
+                            halign: Gtk.Align.END,
+                        });
+
+                        const prioLabel = new Gtk.Label({
+                            label: 'Priority',
+                            xalign: 0,
+                        });
+                        const prioDrop = new Gtk.DropDown({
+                            model: new Gtk.StringList({ strings: PRIO_LABELS }),
+                            selected: initialRule.priority - 1,
+                            halign: Gtk.Align.END,
+                        });
+
+                        grid.attach(maxLabel, 0, 0, 1, 1);
+                        grid.attach(maxSpin, 1, 0, 1, 1);
+                        grid.attach(rateLabel, 0, 1, 1, 1);
+                        grid.attach(rateDrop, 1, 1, 1, 1);
+                        grid.attach(prioLabel, 0, 2, 1, 1);
+                        grid.attach(prioDrop, 1, 2, 1, 1);
+                        popBox.append(grid);
+
+                        const resetRuleBtn = new Gtk.Button({
+                            label: 'Reset to Defaults',
+                            css_classes: ['flat'],
+                            halign: Gtk.Align.END,
+                        });
+                        popBox.append(resetRuleBtn);
+
+                        const popover = new Gtk.Popover({ child: popBox });
+                        const rulesBtn = new Gtk.MenuButton({
+                            icon_name: 'emblem-system-symbolic',
+                            popover,
+                            valign: Gtk.Align.CENTER,
+                            css_classes: ['flat'],
+                            tooltip_text: 'Configure max count, spawn rate, and priority',
+                        });
+
+                        let isSyncingPopover = false;
+                        const saveCurrentRule = () => {
+                            if (isSyncingPopover) return;
+                            const rules = readSpawnRules();
+                            const nextRule = {
+                                maxCount: maxSpin.get_value_as_int(),
+                                spawnRate: RATE_VALUES[rateDrop.selected] || 'medium',
+                                priority: Math.max(1, Math.min(5, prioDrop.selected + 1)),
+                            };
+                            if (isDefaultRule(nextRule)) {
+                                delete rules[type];
+                            } else {
+                                rules[type] = nextRule;
+                            }
+                            writeSpawnRules(rules);
+                            row.subtitle = formatRuleSubtitle(nextRule);
+                        };
+
+                        maxSpin.connect('value-changed', saveCurrentRule);
+                        rateDrop.connect('notify::selected', saveCurrentRule);
+                        prioDrop.connect('notify::selected', saveCurrentRule);
+                        resetRuleBtn.connect('clicked', () => {
+                            isSyncingPopover = true;
+                            try {
+                                maxSpin.set_value(0);
+                                rateDrop.set_selected(RATE_VALUES.indexOf('medium'));
+                                prioDrop.set_selected(2);
+                            } finally {
+                                isSyncingPopover = false;
+                            }
+                            saveCurrentRule();
                         });
 
                         check.connect('toggled', () => {
@@ -161,6 +346,7 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                                 current.delete(type);
                             }
                             settings.set_strv('gnomelet-type', [...current]);
+                            rulesBtn.sensitive = check.active;
                         });
 
                         const spin = new Gtk.SpinButton({
@@ -175,6 +361,7 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                         });
 
                         spin.connect('value-changed', () => {
+                            if (isUpdatingSpins) return;
                             const counts = readCharCounts();
                             const val = spin.get_value_as_int();
                             if (val > 0) {
@@ -186,11 +373,23 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                             updateModeUI();
                         });
 
+                        row.add_suffix(rulesBtn);
                         row.add_suffix(check);
                         row.add_suffix(spin);
                         charExpander.add_row(row);
-                        charControls.push({ type, check, spin });
+                        charControls.push({ type, row, check, rulesBtn, spin });
                     });
+
+                    // Prune stale/orphaned character keys (e.g. removed custom characters) from stored settings
+                    const validSet = new Set(types);
+                    const hasOrphanCount = Object.keys(charCounts).some(k => !validSet.has(k) || charCounts[k] <= 0);
+                    if (hasOrphanCount) {
+                        writeCharCounts(charCounts);
+                    }
+                    const hasOrphanRule = Object.keys(spawnRules).some(k => !validSet.has(k));
+                    if (hasOrphanRule) {
+                        writeSpawnRules(spawnRules);
+                    }
 
                     updateModeUI();
                 };
@@ -248,6 +447,25 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
         settings.bind('gnomelet-scale', scaleSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
         scaleRow.add_suffix(scaleSpin);
         group.add(scaleRow);
+
+        // Scaling Filter Row
+        const filterRow = new Adw.ComboRow({
+            title: 'Scaling Filter',
+            subtitle: 'Crisp preserves sharp pixel-art edges; Smooth applies linear filtering',
+            model: new Gtk.StringList({
+                strings: ['Crisp (Pixel Art)', 'Smooth (Linear)'],
+            }),
+        });
+        const filterModes = ['crisp', 'smooth'];
+        const currentFilter = settings.get_string('scaling-filter');
+        filterRow.set_selected(currentFilter === 'smooth' ? 1 : 0);
+        filterRow.connect('notify::selected', () => {
+            const idx = filterRow.selected;
+            if (idx >= 0 && idx < filterModes.length) {
+                settings.set_string('scaling-filter', filterModes[idx]);
+            }
+        });
+        group.add(filterRow);
 
         // Jump Power Row
         const jumpRow = new Adw.ActionRow({ title: 'Jump Power' });

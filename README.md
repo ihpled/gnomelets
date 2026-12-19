@@ -21,15 +21,16 @@ https://github.com/user-attachments/assets/2a6e47ec-c063-4d65-87ba-e7559144d641
 *   **Automatic Dock & Panel Support**: Gnomelets, mini Christmas trees, and accumulating snow automatically detect and interact with Dash to Dock (Ubuntu Dock), Dash to Panel, GNOME's built-in Window List, and other full-width bottom panels.
 *   **Santa Christmas Behavior**: When Santa is active, twinkling mini Christmas trees drop onto your windows, dock, and desktop. Santas actively jump between windows and climb up or down window and monitor edges to place gifts beneath each tree!
 *   **Optional Snowfall & Accumulation**: Enable lightweight GPU-accelerated falling snow that gradually builds up a soft snow layer along the top edges of windows (respecting rounded corners and moving at native refresh rate), on top of your dock, and along the bottom of the screen (hidden behind foreground maximized windows).
-*   **Flexible Character Selection Modes**: Choose between a random mix up to a total count or exact individual counts per character.
+*   **Flexible Character Selection & Spawn Rules**: Choose between **Random** mode (with optional per-type max count, spawn rate, and priority rules) or **Per Character** mode (exact count per character).
+*   **Crisp Pixel-Art Scaling**: Hardware-accelerated `St.ImageContent` rendering with selectable **Crisp (Nearest-Neighbor)** or **Smooth (Linear)** scaling filter so sprites stay razor-sharp at any size.
 
 ## Configuration
 
 You can customize your experience via the extension settings:
 
-*   **Selection Mode**: Choose between **Random** (pick a set of characters and a total count) or **Per Character** (set an exact count from 0 to 20 for each character individually).
-*   **Gnomelet Characters**: Select characters or adjust per-character counts. The list automatically updates with any new folders found in the `images` directory.
-*   **Scale**: Adjust the size of the characters to fit your screen resolution or preference.
+*   **Selection Mode**: Choose between **Random** (pick a set of characters, an overall cap, and optional per-type **Max Count**, **Spawn Rate** (`Low`/`Medium`/`High`/`Always`), and **Priority** rules) or **Per Character** (set an exact count from 0 to 20 for each character individually).
+*   **Gnomelet Characters**: Select characters (including Santa, Elf, Snowman, Rudolph, Tux, Kitten, Puppy, Squirrel, Mouse, and Bunny) or adjust per-character counts. The list automatically updates with any new folders found in the `images` directory.
+*   **Gnomelet Size (px) & Scaling Filter**: Adjust the character height (32–256 px) and choose between **Crisp (Pixel Art)** nearest-neighbor scaling or **Smooth (Linear)** filtering.
 *   **In Front of Maximized**: Choose whether gnomelets walk in front of your windows or behind them. Use **Partial** or **Disallow** for a "distraction-free" experience: Partial intelligently hides gnomelets only when a maximized (or full-screen) window is focused, while Disallow keeps them hidden behind maximized/full-screen windows.
 *   **Dock & Panel Support**: Automatically detect and interact with Dash to Dock (Ubuntu Dock), Dash to Panel, Window List, and other full-width bottom panels (enabled by default).
 *   **Allow Interaction**: Enable/disable dragging and throwing gnomelets and Christmas trees with your mouse.

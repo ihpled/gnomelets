@@ -14,6 +14,8 @@ import {
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
     setChildBelowSiblingSafe,
+    createImageContentFromPixbuf,
+    applySpriteScalingFilters,
 } from './utils.js';
 
 const TREE_SCALE_FACTOR = 1.15;
@@ -57,14 +59,16 @@ class ChristmasGift {
         this._actorY = Number.NaN;
         this._lastOpacity = 255;
 
-        const iconSize = this._computeIconSize();
-        this._icon = new St.Icon({
+        this._computeDimensions();
+        this._sprite = new Clutter.Actor({
             visible: true,
             reactive: false,
-            gicon: icon,
-            icon_size: iconSize,
-            style: 'padding: 0px;',
+            content: icon,
+            width: this._displayW,
+            height: this._displayH,
+            content_gravity: Clutter.ContentGravity.RESIZE_FILL,
         });
+        this.updateScalingFilter();
 
         this.actor = new St.Widget({
             visible: true,
@@ -73,26 +77,23 @@ class ChristmasGift {
         });
         this.actor._gnomeletsOwned = true;
         this.actor.set_pivot_point(0.5, 1.0);
-        this.actor.add_child(this._icon);
+        this.actor.add_child(this._sprite);
     }
 
-    _computeIconSize() {
+    _computeDimensions() {
         const settingsScale = this._settings.get_int('gnomelet-scale');
-        const themeContext = St.ThemeContext.get_for_stage(global.stage);
-        const interfaceScale = themeContext ? themeContext.scale_factor : 1;
-
         const targetPx = Math.max(16, Math.round(settingsScale * GIFT_SCALE_FACTOR));
-        let iconSizeParam = Math.floor(targetPx / interfaceScale);
-        if (iconSizeParam < 1) iconSizeParam = 1;
-
-        this._displayH = iconSizeParam * interfaceScale;
-        this._displayW = this._displayH; // Gifts are square 96x96
-        return iconSizeParam;
+        this._displayH = targetPx;
+        this._displayW = targetPx; // Gifts are square 96x96
     }
 
     updateScale() {
-        const iconSize = this._computeIconSize();
-        this._icon.set_icon_size(iconSize);
+        this._computeDimensions();
+        this._sprite.set_size(this._displayW, this._displayH);
+    }
+
+    updateScalingFilter() {
+        applySpriteScalingFilters(this._sprite, this._settings.get_string('scaling-filter'));
     }
 
     syncToTree(tree, belowSibling = null) {
@@ -142,9 +143,10 @@ class ChristmasGift {
     }
 
     destroy() {
-        if (this._icon) {
-            this._icon.destroy();
-            this._icon = null;
+        if (this._sprite) {
+            this._sprite.set_content(null);
+            this._sprite.destroy();
+            this._sprite = null;
         }
         if (this.actor) {
             const p = this.actor.get_parent();
@@ -202,16 +204,18 @@ export class ChristmasTree {
         this._actorX = Number.NaN;
         this._actorY = Number.NaN;
 
-        const iconSize = this._computeDimensions();
+        this._computeDimensions();
         this._pickSpawnPos(existingTrees);
 
-        this._icon = new St.Icon({
+        this._sprite = new Clutter.Actor({
             visible: true,
             reactive: false,
-            gicon: this._treeFrames[0],
-            icon_size: iconSize,
-            style: 'padding: 0px;',
+            content: this._treeFrames[0],
+            width: this._displayW,
+            height: this._displayH,
+            content_gravity: Clutter.ContentGravity.RESIZE_FILL,
         });
+        this.updateScalingFilter();
 
         this.actor = new St.Widget({
             visible: true,
@@ -219,7 +223,7 @@ export class ChristmasTree {
             layout_manager: new Clutter.BinLayout(),
         });
         this.actor._gnomeletsOwned = true;
-        this.actor.add_child(this._icon);
+        this.actor.add_child(this._sprite);
         this.actor._delegate = this;
 
         const spawnInBackground = (forceBackground !== null)
@@ -259,22 +263,14 @@ export class ChristmasTree {
 
     _computeDimensions() {
         const settingsScale = this._settings.get_int('gnomelet-scale');
-        const themeContext = St.ThemeContext.get_for_stage(global.stage);
-        const interfaceScale = themeContext ? themeContext.scale_factor : 1;
-
-        const targetPx = Math.round(settingsScale * TREE_SCALE_FACTOR);
-        let iconSizeParam = Math.floor(targetPx / interfaceScale);
-        if (iconSizeParam < 1) iconSizeParam = 1;
-
-        this._displayH = iconSizeParam * interfaceScale;
-        this._displayW = Math.floor(this._displayH * (this._frameW / this._frameH));
-        return iconSizeParam;
+        this._displayH = Math.max(1, Math.round(settingsScale * TREE_SCALE_FACTOR));
+        this._displayW = Math.max(1, Math.round(this._displayH * (this._frameW / this._frameH)));
     }
 
     updateScale() {
         const oldH = this._displayH;
-        const iconSize = this._computeDimensions();
-        this._icon.set_icon_size(iconSize);
+        this._computeDimensions();
+        this._sprite.set_size(this._displayW, this._displayH);
         this._y = this._y + oldH - this._displayH;
         this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
 
@@ -282,6 +278,13 @@ export class ChristmasTree {
             gift.updateScale();
         }
         this._syncGifts();
+    }
+
+    updateScalingFilter() {
+        applySpriteScalingFilters(this._sprite, this._settings.get_string('scaling-filter'));
+        for (const gift of this._gifts) {
+            gift.updateScalingFilter();
+        }
     }
 
     _pickSpawnPos(existingTrees) {
@@ -570,7 +573,7 @@ export class ChristmasTree {
         this._animTick++;
         if (this._treeFrames.length > 1 && this._animTick % 12 === 0) {
             this._frameIndex = (this._frameIndex + 1) % this._treeFrames.length;
-            this._icon.set_gicon(this._treeFrames[this._frameIndex]);
+            this._sprite.set_content(this._treeFrames[this._frameIndex]);
         }
 
         // Lifecycle countdown once full of gifts
@@ -769,9 +772,10 @@ export class ChristmasTree {
         }
         this._gifts = [];
 
-        if (this._icon) {
-            this._icon.destroy();
-            this._icon = null;
+        if (this._sprite) {
+            this._sprite.set_content(null);
+            this._sprite.destroy();
+            this._sprite = null;
         }
 
         if (this.actor) {
@@ -872,11 +876,16 @@ export class ChristmasPropsManager {
                         try {
                             const pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
                             stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                            const content = createImageContentFromPixbuf(pixbuf);
+                            if (!content) {
+                                resolve({ valid: false });
+                                return;
+                            }
                             resolve({
                                 valid: true,
                                 w: pixbuf.get_width(),
                                 h: pixbuf.get_height(),
-                                icon: new Gio.FileIcon({ file: imgFile }),
+                                content,
                             });
                         } catch (e) {
                             try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (_err) { }
@@ -904,7 +913,7 @@ export class ChristmasPropsManager {
             this._treeFrames = [];
             for (const t of [t0, t1]) {
                 if (t.valid) {
-                    this._treeFrames.push(t.icon);
+                    this._treeFrames.push(t.content);
                     if (this._treeW === 0) {
                         this._treeW = t.w;
                         this._treeH = t.h;
@@ -914,7 +923,7 @@ export class ChristmasPropsManager {
 
             this._giftIcons = [];
             for (const g of [g0, g1, g2, g3]) {
-                if (g.valid) this._giftIcons.push(g.icon);
+                if (g.valid) this._giftIcons.push(g.content);
             }
 
             if (this._treeFrames.length > 0 && this._treeW > 0 && this._treeH > 0) {
@@ -963,6 +972,12 @@ export class ChristmasPropsManager {
     updateScale() {
         for (const tree of this._trees) {
             tree.updateScale();
+        }
+    }
+
+    updateScalingFilter() {
+        for (const tree of this._trees) {
+            tree.updateScalingFilter();
         }
     }
 
