@@ -42,8 +42,13 @@ export const GnomeletManager = GObject.registerClass(
 
             // Cached hot-path settings to avoid per-tick GSettings reads
             this._floorMode = this._settings.get_string('floor-z-order');
-            this._dockSupportMode = this._settings.get_string('dock-support');
+            this._dockPanelSupport = this._settings.get_boolean('dock-panel-support');
             this._santaBehaviorEnabled = this._settings.get_boolean('santa-christmas-behavior');
+
+            // Event-driven dock & bottom-panel floor cache (rebuilt only on shell layout events)
+            this._dockCacheDirty = true;
+            this._cachedDocks = [];
+            this._floorYByMonitor = new Map();
         }
 
         /**
@@ -264,9 +269,34 @@ export const GnomeletManager = GObject.registerClass(
             }
 
             // Re-stack window-attached actors synchronously whenever Mutter restacks
-            // window_group (e.g. when a context menu / popup opens or closes).
-            global.display.connectObject('restacked',
-                () => this._restackWindowGroupActors(), this);
+            // window_group (e.g. when a context menu / popup opens or closes), and
+            // invalidate dock/panel cache whenever workareas or fullscreen state change.
+            global.display.connectObject(
+                'restacked', () => this._restackWindowGroupActors(),
+                'workareas-changed', () => { this._dockCacheDirty = true; },
+                'in-fullscreen-changed', () => { this._dockCacheDirty = true; },
+                this
+            );
+
+            // Invalidate dock/panel cache when external chrome actors are added/removed
+            // (e.g. Dash to Dock, Dash to Panel, Window List enabled/disabled at runtime).
+            Main.layoutManager.uiGroup.connectObject(
+                'child-added', (_container, child) => {
+                    if (!child?._gnomeletsOwned) this._dockCacheDirty = true;
+                },
+                'child-removed', (_container, child) => {
+                    if (!child?._gnomeletsOwned) this._dockCacheDirty = true;
+                },
+                this
+            );
+            Main.layoutManager.connectObject(
+                'monitors-changed', () => { this._dockCacheDirty = true; },
+                this
+            );
+            Main.overview.connectObject(
+                'hidden', () => { this._dockCacheDirty = true; },
+                this
+            );
 
             this._snowManager = new SnowManager(this._settings);
             this._christmasProps = new ChristmasPropsManager(this._settings);
@@ -315,8 +345,9 @@ export const GnomeletManager = GObject.registerClass(
                 if (this._christmasProps) this._christmasProps.syncState();
             } else if (key === 'floor-z-order') {
                 this._floorMode = this._settings.get_string('floor-z-order');
-            } else if (key === 'dock-support') {
-                this._dockSupportMode = this._settings.get_string('dock-support');
+            } else if (key === 'dock-panel-support') {
+                this._dockPanelSupport = this._settings.get_boolean('dock-panel-support');
+                this._dockCacheDirty = true;
             }
         }
 
@@ -336,6 +367,9 @@ export const GnomeletManager = GObject.registerClass(
             }
 
             global.display.disconnectObject(this);
+            Main.layoutManager.uiGroup.disconnectObject(this);
+            Main.layoutManager.disconnectObject(this);
+            Main.overview.disconnectObject(this);
 
             this._saveState();
             this._stopTimer();
@@ -353,6 +387,8 @@ export const GnomeletManager = GObject.registerClass(
             this._resources = {};
             this._failedTypes.clear();
             this._windows = [];
+            this._cachedDocks = [];
+            this._floorYByMonitor.clear();
             this._pendingState = null;
             this._settings = null;
         }
@@ -617,39 +653,144 @@ export const GnomeletManager = GObject.registerClass(
         }
 
         /**
-         * Scans for dock/panel identifiers to determine collision and z-ordering.
-         * Supports Dash to Dock and Dash to Panel.
+         * Rebuilds the cached list of dock/panel actors and per-monitor effective floor Y.
+         * Triggered only on shell layout events (uiGroup child-added/removed, workareas-changed,
+         * monitors-changed, in-fullscreen-changed, overview hidden, or setting change).
          */
-        _scanForDocks(allowDock, dockSupportMode) {
-            if (dockSupportMode === 'none') return { dockContainer: null, dockWindows: [] };
+        _refreshDockAndFloorCache() {
+            this._dockCacheDirty = false;
+            this._cachedDocks = [];
+            this._floorYByMonitor.clear();
 
+            const monitors = Main.layoutManager.monitors || [];
+            for (let i = 0; i < monitors.length; i++) {
+                this._floorYByMonitor.set(i, monitors[i].y + monitors[i].height);
+            }
+
+            if (!this._dockPanelSupport) return;
+
+            const uiGroup = Main.layoutManager.uiGroup;
+            if (!uiGroup) return;
+
+            const uiChildren = uiGroup.get_children();
+            const bottomPanelCandidates = [];
+
+            for (const child of uiChildren) {
+                if (!child || child._gnomeletsOwned) continue;
+                if (child === Main.layoutManager.panelBox) continue;
+
+                // --- 1. Dash to Dock (Ubuntu Dock) ---
+                if (child.constructor?.name === 'DashToDock') {
+                    this._cachedDocks.push({ kind: 'dash-to-dock', container: child });
+                    continue;
+                }
+
+                // --- 2. Dash to Panel ---
+                const panelBox = child.first_child;
+                const panelActor = panelBox?.first_child;
+                if (panelActor?.style_class?.startsWith('dashtopanelPanel')) {
+                    this._cachedDocks.push({ kind: 'dash-to-panel', container: child });
+                    continue;
+                }
+
+                // --- 3. Candidate full-width bottom panels (e.g. built-in Window List) ---
+                if (child.visible) {
+                    bottomPanelCandidates.push(child);
+                }
+            }
+
+            if (bottomPanelCandidates.length === 0) return;
+
+            const workspace = global.workspace_manager?.get_active_workspace?.();
+            if (!workspace) return;
+
+            for (let i = 0; i < monitors.length; i++) {
+                const m = monitors[i];
+                if (m.inFullscreen) continue;
+
+                const monitorBottom = m.y + m.height;
+                const workArea = workspace.get_work_area_for_monitor(i);
+                if (!workArea) continue;
+
+                const workAreaBottom = workArea.y + workArea.height;
+                if (workAreaBottom >= monitorBottom - 1 || workAreaBottom <= m.y) {
+                    continue;
+                }
+
+                // Only raise the monitor's floorY when an actual visible full-width bottom panel
+                // (not Dash to Dock / Dash to Panel) occupies the reserved bottom strut.
+                for (const panel of bottomPanelCandidates) {
+                    const [px, py] = panel.get_transformed_position();
+                    const [pw, ph] = panel.get_transformed_size();
+                    if (pw <= 0 || ph <= 0) continue;
+
+                    const spansMonitorX = px <= m.x + 4 && (px + pw) >= (m.x + m.width - 4);
+                    const sitsAtBottom = (py + ph) >= (monitorBottom - 4) &&
+                        py <= (workAreaBottom + 4) &&
+                        py > m.y;
+
+                    if (spansMonitorX && sitsAtBottom) {
+                        const isWindowList = panel.constructor?.name === 'WindowList';
+                        const effectiveFloorY = isWindowList
+                            ? Math.floor(py)
+                            : Math.min(Math.floor(py), workAreaBottom);
+                        if (effectiveFloorY > m.y && effectiveFloorY < this._floorYByMonitor.get(i)) {
+                            this._floorYByMonitor.set(i, effectiveFloorY);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        /**
+         * Reads live geometry only from the cached dock actors (supporting intellihide animations
+         * without scanning uiGroup every tick) and returns the cached per-monitor floor map.
+         */
+        _collectDocksAndFloors(allowDock) {
+            if (this._dockCacheDirty) {
+                this._refreshDockAndFloorCache();
+            }
+
+            if (!this._dockPanelSupport || this._cachedDocks.length === 0) {
+                return {
+                    dockContainer: null,
+                    dockWindows: [],
+                    floorYByMonitor: this._floorYByMonitor,
+                };
+            }
+
+            const uiGroup = Main.layoutManager.uiGroup;
             let dockContainer = null;
-            let dockWindows = [];
+            const dockWindows = [];
 
-            let uiChildren = Main.layoutManager.uiGroup.get_children();
-
-            for (let child of uiChildren) {
+            for (const entry of this._cachedDocks) {
+                const child = entry.container;
+                if (!child || child.get_parent() !== uiGroup) {
+                    this._dockCacheDirty = true;
+                    continue;
+                }
                 if (!child.visible && !child.mapped) continue;
 
                 // --- 1. Dash to Dock Support ---
-                if (dockSupportMode === 'dash-to-dock' && child.constructor?.name === 'DashToDock') {
+                if (entry.kind === 'dash-to-dock') {
                     if (!dockContainer) dockContainer = child;
                     if (allowDock) {
                         // DashSlideContainer is the main non-transparent container for the dock
-                        let slider = child.last_child;
+                        const slider = child.last_child;
                         if (slider?.constructor?.name === 'DashSlideContainer' && slider.visible) {
-                            let [x, y] = slider.get_transformed_position();
-                            let [w, h] = slider.get_transformed_size();
-                            let fw = Math.floor(w);
-                            let fh = Math.floor(h);
+                            const [x, y] = slider.get_transformed_position();
+                            const [w, h] = slider.get_transformed_size();
+                            const fw = Math.floor(w);
+                            const fh = Math.floor(h);
                             if (fw > 0 && fh > 0) {
-                                let rect = {
+                                const rect = {
                                     x: Math.floor(x),
                                     y: Math.floor(y),
                                     width: fw,
-                                    height: fh
+                                    height: fh,
                                 };
-                                let dockSide = slider.side ?? null;
+                                const dockSide = slider.side ?? null;
                                 dockWindows.push({ rect, actor: slider, dockContainer: child, isDock: true, dockSide });
                             }
                         }
@@ -658,57 +799,57 @@ export const GnomeletManager = GObject.registerClass(
                 }
 
                 // --- 2. Dash to Panel Support ---
-                if (dockSupportMode === 'dash-to-panel') {
-                    let panelBox = child.first_child;
-                    let panelActor = panelBox?.first_child;
-                    let isDashToPanel = panelActor?.style_class?.startsWith('dashtopanelPanel');
-
-                    if (isDashToPanel) {
-                        if (!dockContainer) dockContainer = child; // The container in uiGroup is the reference for Z-Order
-                        if (allowDock && panelBox.visible && panelActor.visible) {
-                            let [x, y] = panelActor.get_transformed_position();
-                            let [w, h] = panelActor.get_transformed_size();
-
-                            // Intersect with clipContainer bounds so intellihide translations on
-                            // top/bottom/left/right panels never bleed across adjacent monitors.
-                            let [cx, cy] = child.get_transformed_position();
-                            let [cw, ch] = panelBox.get_transformed_size();
-                            let x1 = x;
-                            let y1 = y;
-                            let x2 = x + w;
-                            let y2 = y + h;
-                            if (cw > 0 && ch > 0) {
-                                x1 = Math.max(x1, cx);
-                                y1 = Math.max(y1, cy);
-                                x2 = Math.min(x2, cx + cw);
-                                y2 = Math.min(y2, cy + ch);
-                            }
-
-                            let fw = Math.floor(x2 - x1);
-                            let fh = Math.floor(y2 - y1);
-                            if (fw > 0 && fh > 0) {
-                                let rect = {
-                                    x: Math.floor(x1),
-                                    y: Math.floor(y1),
-                                    width: fw,
-                                    height: fh
-                                };
-                                let dockSide = panelActor.geom?.position ?? null;
-                                if (dockSide === null && panelActor.panel?.has_style_class_name) {
-                                    if (panelActor.panel.has_style_class_name('dashtopanelBottom')) dockSide = St.Side.BOTTOM;
-                                    else if (panelActor.panel.has_style_class_name('dashtopanelTop')) dockSide = St.Side.TOP;
-                                    else if (panelActor.panel.has_style_class_name('dashtopanelLeft')) dockSide = St.Side.LEFT;
-                                    else if (panelActor.panel.has_style_class_name('dashtopanelRight')) dockSide = St.Side.RIGHT;
-                                }
-                                dockWindows.push({ rect, actor: panelActor, dockContainer: child, isDock: true, dockSide });
-                            }
-                        }
+                if (entry.kind === 'dash-to-panel') {
+                    const panelBox = child.first_child;
+                    const panelActor = panelBox?.first_child;
+                    if (!panelActor?.style_class?.startsWith('dashtopanelPanel')) {
+                        this._dockCacheDirty = true;
                         continue;
+                    }
+
+                    if (!dockContainer) dockContainer = child; // The container in uiGroup is the reference for Z-Order
+                    if (allowDock && panelBox.visible && panelActor.visible) {
+                        const [x, y] = panelActor.get_transformed_position();
+                        const [w, h] = panelActor.get_transformed_size();
+
+                        // Intersect with clipContainer bounds so intellihide translations on
+                        // top/bottom/left/right panels never bleed across adjacent monitors.
+                        const [cx, cy] = child.get_transformed_position();
+                        const [cw, ch] = panelBox.get_transformed_size();
+                        let x1 = x;
+                        let y1 = y;
+                        let x2 = x + w;
+                        let y2 = y + h;
+                        if (cw > 0 && ch > 0) {
+                            x1 = Math.max(x1, cx);
+                            y1 = Math.max(y1, cy);
+                            x2 = Math.min(x2, cx + cw);
+                            y2 = Math.min(y2, cy + ch);
+                        }
+
+                        const fw = Math.floor(x2 - x1);
+                        const fh = Math.floor(y2 - y1);
+                        if (fw > 0 && fh > 0) {
+                            const rect = {
+                                x: Math.floor(x1),
+                                y: Math.floor(y1),
+                                width: fw,
+                                height: fh,
+                            };
+                            let dockSide = panelActor.geom?.position ?? null;
+                            if (dockSide === null && panelActor.panel?.has_style_class_name) {
+                                if (panelActor.panel.has_style_class_name('dashtopanelBottom')) dockSide = St.Side.BOTTOM;
+                                else if (panelActor.panel.has_style_class_name('dashtopanelTop')) dockSide = St.Side.TOP;
+                                else if (panelActor.panel.has_style_class_name('dashtopanelLeft')) dockSide = St.Side.LEFT;
+                                else if (panelActor.panel.has_style_class_name('dashtopanelRight')) dockSide = St.Side.RIGHT;
+                            }
+                            dockWindows.push({ rect, actor: panelActor, dockContainer: child, isDock: true, dockSide });
+                        }
                     }
                 }
             }
 
-            return { dockContainer, dockWindows };
+            return { dockContainer, dockWindows, floorYByMonitor: this._floorYByMonitor };
         }
 
         /**
@@ -877,7 +1018,7 @@ export const GnomeletManager = GObject.registerClass(
                     this._windows.push({ rect, actor, metaWindow: actor.meta_window });
                 }
 
-                // 4. Find Docks (Dash to Dock / Dash to Panel)
+                // 4. Collect Cached Docks & Effective Bottom-Panel Floors
                 let allowDock = true;
                 let hasMaximized = maximizedIndices.length > 0;
 
@@ -893,16 +1034,14 @@ export const GnomeletManager = GObject.registerClass(
                     }
                 }
 
-                let dockSupportMode = this._dockSupportMode;
-                // Use the new modular scanner
-                let { dockContainer, dockWindows } = this._scanForDocks(allowDock, dockSupportMode);
+                let { dockContainer, dockWindows, floorYByMonitor } = this._collectDocksAndFloors(allowDock);
                 if (dockWindows.length > 0) {
                     this._windows.push(...dockWindows);
                 }
 
                 if (!this._isPaused) {
                     if (this._christmasProps) {
-                        this._christmasProps.update(this._windows, forceBackground, dockContainer);
+                        this._christmasProps.update(this._windows, forceBackground, dockContainer, floorYByMonitor);
                     }
 
                     const activeTrees = this._christmasProps ? this._christmasProps.getActiveTargetTrees() : [];
@@ -922,7 +1061,7 @@ export const GnomeletManager = GObject.registerClass(
                     };
 
                     for (let p of this._gnomelets) {
-                        p.update(this._windows, forceBackground, dockContainer, christmasContext);
+                        p.update(this._windows, forceBackground, dockContainer, christmasContext, floorYByMonitor);
                     }
                 }
 
@@ -946,7 +1085,7 @@ export const GnomeletManager = GObject.registerClass(
                         const fm = focusWindow.get_monitor();
                         if (fm >= 0) maximizedMonitors.add(fm);
                     }
-                    this._snowManager.update(this._windows, forceBackground, dockContainer, maximizedMonitors);
+                    this._snowManager.update(this._windows, forceBackground, dockContainer, maximizedMonitors, floorYByMonitor);
                 }
 
                 // Enforce exact per-window stacking order: window -> snowCap -> trees -> gifts -> gnomelets

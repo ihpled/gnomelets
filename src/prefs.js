@@ -308,6 +308,18 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
 
         group.add(zOrderRow);
 
+        // Dock & Panel Support (mapped to dock-panel-support)
+        const dockSupportRow = new Adw.ActionRow({
+            title: 'Dock &amp; Panel Support',
+            subtitle: 'Automatically detect Dash to Dock (Ubuntu Dock), Dash to Panel, Window List, and bottom panels',
+        });
+        const dockSupportSwitch = new Gtk.Switch({
+            valign: Gtk.Align.CENTER,
+        });
+        settings.bind('dock-panel-support', dockSupportSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        dockSupportRow.add_suffix(dockSupportSwitch);
+        group.add(dockSupportRow);
+
         // In Front of Dock (mapped to dock-z-order)
         const dockZOrderRow = new Adw.ActionRow({
             title: 'In Front of Dock',
@@ -317,40 +329,9 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
             valign: Gtk.Align.CENTER,
         });
         settings.bind('dock-z-order', dockZOrderSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        settings.bind('dock-panel-support', dockZOrderRow, 'sensitive', Gio.SettingsBindFlags.GET);
         dockZOrderRow.add_suffix(dockZOrderSwitch);
         group.add(dockZOrderRow);
-
-        // Dock Support
-        const dockSupportRow = new Adw.ComboRow({
-            title: 'Dock Support',
-            subtitle: 'Select explicit support for a dock extension',
-            model: new Gtk.StringList({
-                strings: ['None', 'Dash to Dock', 'Dash to Panel'],
-            }),
-        });
-
-        const dockSupportMap = ['none', 'dash-to-dock', 'dash-to-panel'];
-        const dockSupportInverseMap = {
-            'none': 0,
-            'dash-to-dock': 1,
-            'dash-to-panel': 2
-        };
-
-        let currentDockSupport = settings.get_string('dock-support');
-        if (dockSupportInverseMap.hasOwnProperty(currentDockSupport)) {
-            dockSupportRow.set_selected(dockSupportInverseMap[currentDockSupport]);
-        } else {
-            dockSupportRow.set_selected(0); // Default None
-        }
-
-        dockSupportRow.connect('notify::selected', () => {
-            let idx = dockSupportRow.selected;
-            if (idx >= 0 && idx < dockSupportMap.length) {
-                settings.set_string('dock-support', dockSupportMap[idx]);
-            }
-        });
-
-        group.add(dockSupportRow);
 
         // Allow Interaction
         const interactionRow = new Adw.ActionRow({

@@ -1,6 +1,6 @@
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import { State, WALK_SPEED, CLIMB_SPEED, GRAVITY } from './utils.js';
+import { State, WALK_SPEED, CLIMB_SPEED, GRAVITY, getMonitorFloorY } from './utils.js';
 
 const SANTA_WALK_SPEED = WALK_SPEED * 1.15;
 const GIFT_PLACE_DURATION_TICKS = 26;   // ~1.3s placing gift animation
@@ -345,7 +345,7 @@ export class SantaAI {
      * Handles the CLIMBING state (up or down a window edge or monitor edge).
      * Returns true if still climbing (skips standard gravity/ground loop).
      */
-    updateClimbing(windows, forceBackground, dockContainer, christmasContext) {
+    updateClimbing(windows, forceBackground, dockContainer, christmasContext, floorYByMonitor = null) {
         const g = this._g;
         if (g._state !== State.CLIMBING || !this._climb) return false;
 
@@ -356,7 +356,7 @@ export class SantaAI {
         const tree = this._selectTargetTree(christmasContext);
         const climb = this._climb;
         const monitor = this._getMonitorForPoint(g._x + g._displayW / 2, g._y + g._displayH);
-        const floorY = monitor ? (monitor.y + monitor.height) : global.stage.height;
+        const floorY = getMonitorFloorY(monitor, floorYByMonitor);
         const ceilingY = monitor ? monitor.y : 0;
 
         // If no tree anymore, hop off gently

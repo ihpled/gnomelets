@@ -10,6 +10,7 @@ import {
     GRAVITY,
     UPDATE_INTERVAL_MS,
     shouldUseBackgroundLayer,
+    getMonitorFloorY,
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
     setChildBelowSiblingSafe,
@@ -70,6 +71,7 @@ class ChristmasGift {
             reactive: false,
             layout_manager: new Clutter.BinLayout(),
         });
+        this.actor._gnomeletsOwned = true;
         this.actor.set_pivot_point(0.5, 1.0);
         this.actor.add_child(this._icon);
     }
@@ -140,6 +142,10 @@ class ChristmasGift {
     }
 
     destroy() {
+        if (this._icon) {
+            this._icon.destroy();
+            this._icon = null;
+        }
         if (this.actor) {
             const p = this.actor.get_parent();
             if (p === Main.layoutManager.uiGroup) {
@@ -150,7 +156,6 @@ class ChristmasGift {
             this.actor.destroy();
             this.actor = null;
         }
-        this._icon = null;
         this._settings = null;
     }
 }
@@ -213,6 +218,7 @@ export class ChristmasTree {
             reactive: false,
             layout_manager: new Clutter.BinLayout(),
         });
+        this.actor._gnomeletsOwned = true;
         this.actor.add_child(this._icon);
         this.actor._delegate = this;
 
@@ -444,6 +450,7 @@ export class ChristmasTree {
             height: global.stage.height,
             reactive: true,
         });
+        this._dragOverlay._gnomeletsOwned = true;
         this._dragOverlay._delegate = this;
         Main.layoutManager.uiGroup.add_child(this._dragOverlay);
     }
@@ -551,7 +558,7 @@ export class ChristmasTree {
         return { vx, vy };
     }
 
-    update(windows, forceBackground, dockContainer) {
+    update(windows, forceBackground, dockContainer, floorYByMonitor = null) {
         this._justLanded = false;
         if (!this.actor || this._expired) return;
         if (this._dragging) return;
@@ -628,7 +635,7 @@ export class ChristmasTree {
             const feetX = this.centerX;
             const feetY = this._y + this._displayH;
             const monitor = this._getCurrentMonitor();
-            const floorY = monitor ? (monitor.y + monitor.height) : global.stage.height;
+            const floorY = getMonitorFloorY(monitor, floorYByMonitor);
             const ceilingY = monitor ? monitor.y : 0;
 
             if (this._y < ceilingY) {
@@ -762,6 +769,11 @@ export class ChristmasTree {
         }
         this._gifts = [];
 
+        if (this._icon) {
+            this._icon.destroy();
+            this._icon = null;
+        }
+
         if (this.actor) {
             const p = this.actor.get_parent();
             if (p === Main.layoutManager.uiGroup) {
@@ -774,7 +786,6 @@ export class ChristmasTree {
         }
         this._anchorWindowActor = null;
         this._landedDockContainer = null;
-        this._icon = null;
         this._treeFrames = [];
         this._giftIcons = [];
         this._settings = null;
@@ -969,7 +980,7 @@ export class ChristmasPropsManager {
         }
     }
 
-    update(windows, forceBackground, dockContainer) {
+    update(windows, forceBackground, dockContainer, floorYByMonitor = null) {
         if (!this._shouldBeActive()) {
             if (this._trees.length > 0) this._destroyTrees();
             return;
@@ -982,7 +993,7 @@ export class ChristmasPropsManager {
 
         for (let i = this._trees.length - 1; i >= 0; i--) {
             const tree = this._trees[i];
-            tree.update(windows, forceBackground, dockContainer);
+            tree.update(windows, forceBackground, dockContainer, floorYByMonitor);
             if (tree.justLanded) {
                 this._landingVersion++;
             }

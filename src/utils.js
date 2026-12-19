@@ -140,6 +140,24 @@ export function setChildBelowSiblingSafe(parent, child, sibling) {
 }
 
 /**
+ * Returns the effective floor Y coordinate for a given monitor, using the
+ * cached bottom work-area edge (e.g. top of Window List or another full-width
+ * bottom panel) when present, or falling back to the raw monitor bottom.
+ */
+export function getMonitorFloorY(monitor, floorYByMonitor = null, monitorIndex = null) {
+    if (!monitor) return global.stage.height;
+    if (floorYByMonitor && floorYByMonitor.size > 0) {
+        const idx = (monitorIndex !== null && monitorIndex !== undefined)
+            ? monitorIndex
+            : monitor.index;
+        if (idx !== undefined && floorYByMonitor.has(idx)) {
+            return floorYByMonitor.get(idx);
+        }
+    }
+    return monitor.y + monitor.height;
+}
+
+/**
  * Keeps an actor in Main.layoutManager.uiGroup behind the GNOME top bar (panelBox)
  * without triggering redundant restacks when it is already below panelBox.
  */

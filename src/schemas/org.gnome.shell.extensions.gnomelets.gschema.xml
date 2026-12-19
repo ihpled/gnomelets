@@ -24,16 +24,11 @@
         If false, they are drawn behind.
       </description>
     </key>
-    <key name="dock-support" type="s">
-      <choices>
-        <choice value="none"/>
-        <choice value="dash-to-dock"/>
-        <choice value="dash-to-panel"/>
-      </choices>
-      <default>'none'</default>
-      <summary>Dock Support</summary>
+    <key name="dock-panel-support" type="b">
+      <default>true</default>
+      <summary>Dock &amp; Panel Support</summary>
       <description>
-        Which extension to support for dock interaction.
+        Automatically detect and interact with Dash to Dock (Ubuntu Dock), Dash to Panel, Window List, and other full-width bottom panels.
       </description>
     </key>
     <key name="gnomelet-type" type="as">

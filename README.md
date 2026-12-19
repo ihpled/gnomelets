@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/2a6e47ec-c063-4d65-87ba-e7559144d641
 *   **Smart AI Behavior**: Gnomelets employ intelligent jumping mechanics, detecting edges to perform daring leaps and predicting reachable windows to climb upwards dynamically.
 *   **Top Bar Controls**: A convenient menu in the top bar lets you instantly re-spawn all gnomelets, toggle their visibility, or toggle snowfall on/off without opening settings.
 *   **Interactive Drag & Drop with Momentum**: Pick up gnomelets—and Christmas trees!—with your mouse and toss them! They support physics-based throwing: release them while moving the mouse to fling them across the screen.
-*   **Dash to Dock (Ubuntu Dock) & Dash to Panel Support**: Gnomelets, mini Christmas trees, and accumulating snow recognize and interact with both Dash to Dock (Ubuntu Dock) and Dash to Panel.
+*   **Automatic Dock & Panel Support**: Gnomelets, mini Christmas trees, and accumulating snow automatically detect and interact with Dash to Dock (Ubuntu Dock), Dash to Panel, GNOME's built-in Window List, and other full-width bottom panels.
 *   **Santa Christmas Behavior**: When Santa is active, twinkling mini Christmas trees drop onto your windows, dock, and desktop. Santas actively jump between windows and climb up or down window and monitor edges to place gifts beneath each tree!
 *   **Optional Snowfall & Accumulation**: Enable lightweight GPU-accelerated falling snow that gradually builds up a soft snow layer along the top edges of windows (respecting rounded corners and moving at native refresh rate), on top of your dock, and along the bottom of the screen (hidden behind foreground maximized windows).
 *   **Flexible Character Selection Modes**: Choose between a random mix up to a total count or exact individual counts per character.
@@ -31,7 +31,7 @@ You can customize your experience via the extension settings:
 *   **Gnomelet Characters**: Select characters or adjust per-character counts. The list automatically updates with any new folders found in the `images` directory.
 *   **Scale**: Adjust the size of the characters to fit your screen resolution or preference.
 *   **In Front of Maximized**: Choose whether gnomelets walk in front of your windows or behind them. Use **Partial** or **Disallow** for a "distraction-free" experience: Partial intelligently hides gnomelets only when a maximized (or full-screen) window is focused, while Disallow keeps them hidden behind maximized/full-screen windows.
-*   **Dock Support**: Explicitly select "Dash to Dock (Ubuntu Dock)", "Dash to Panel", or "None" to optimize interaction.
+*   **Dock & Panel Support**: Automatically detect and interact with Dash to Dock (Ubuntu Dock), Dash to Panel, Window List, and other full-width bottom panels (enabled by default).
 *   **Allow Interaction**: Enable/disable dragging and throwing gnomelets and Christmas trees with your mouse.
 *   **Jump Power**: Configure the vertical jump strength to make gnomelets hop higher or lower.
 *   **Spawn Offset from Top**: Customize the vertical offset from the top of the screen where gnomelets spawn.

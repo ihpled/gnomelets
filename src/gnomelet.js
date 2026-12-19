@@ -11,6 +11,7 @@ import {
     WALK_SPEED,
     isWindowMaximized,
     shouldUseBackgroundLayer,
+    getMonitorFloorY,
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
     setChildBelowSiblingSafe,
@@ -76,6 +77,7 @@ export const Gnomelet = GObject.registerClass(
                 reactive: false,
                 layout_manager: new Clutter.BinLayout(),
             });
+            this.actor._gnomeletsOwned = true;
             this.actor.add_child(this._icon);
 
             // Set initial frame content
@@ -203,6 +205,7 @@ export const Gnomelet = GObject.registerClass(
                 height: global.stage.height,
                 reactive: true
             });
+            this._dragOverlay._gnomeletsOwned = true;
             this._dragOverlay._delegate = this; // Route drag events to this Gnomelet instance
             Main.layoutManager.uiGroup.add_child(this._dragOverlay);
         }
@@ -393,7 +396,7 @@ export const Gnomelet = GObject.registerClass(
         /**
          * Main update loop for the gnomelet.
          */
-        update(windows, forceBackground, dockContainer, christmasContext = null) {
+        update(windows, forceBackground, dockContainer, christmasContext = null, floorYByMonitor = null) {
             if (!this.actor) return; // Guard against updates after destruction
             if (this._state === State.DRAGGING) {
                 this._updateAnimation();
@@ -406,7 +409,7 @@ export const Gnomelet = GObject.registerClass(
                     return;
                 }
             } else if (this._state === State.CLIMBING) {
-                if (this._santaAI.updateClimbing(windows, forceBackground, dockContainer, christmasContext)) {
+                if (this._santaAI.updateClimbing(windows, forceBackground, dockContainer, christmasContext, floorYByMonitor)) {
                     return;
                 }
             }
@@ -445,7 +448,7 @@ export const Gnomelet = GObject.registerClass(
                 if (!currentMonitor) currentMonitor = monitors[monitors.length - 1];
             }
 
-            let floorY = currentMonitor.y + currentMonitor.height;
+            let floorY = getMonitorFloorY(currentMonitor, floorYByMonitor);
 
             // Ceiling collision to prevent jumping off-screen and disappearing
             if (this._y < currentMonitor.y) {
@@ -908,6 +911,11 @@ export const Gnomelet = GObject.registerClass(
                 this._santaAI = null;
             }
 
+            if (this._icon) {
+                this._icon.destroy();
+                this._icon = null;
+            }
+
             if (this.actor) {
                 let parent = this.actor.get_parent();
                 if (parent === Main.layoutManager.uiGroup) {
@@ -918,7 +926,6 @@ export const Gnomelet = GObject.registerClass(
                 this.actor.destroy();
                 this.actor = null;
             }
-            this._icon = null;
             this._lastLandedWindow = null;
             this._layeredWindowActor = null;
             this._frameImages = [];

@@ -7,6 +7,7 @@ import {
     isWindowMaximized,
     isWindowActorDestroyed,
     shouldUseBackgroundLayer,
+    getMonitorFloorY,
     keepBelowTopPanel,
     setChildAboveSiblingSafe,
 } from './utils.js';
@@ -54,6 +55,7 @@ class WindowSnowCap {
             width: this.width,
             height: this.drawHeight,
         });
+        this.actor._gnomeletsOwned = true;
 
         this._repaintId = this.actor.connect('repaint', (area) => this._onRepaint(area));
         this._posChangedId = 0;
@@ -578,6 +580,7 @@ export class SnowManager {
             x: 0,
             y: 0,
         });
+        this._container._gnomeletsOwned = true;
 
         const useBg = (forceBackground !== null)
             ? forceBackground
@@ -728,7 +731,7 @@ export class SnowManager {
     /**
      * Called each tick from GnomeletManager._tick().
      */
-    update(windows, forceBackground, dockContainer = null, maximizedMonitors = null) {
+    update(windows, forceBackground, dockContainer = null, maximizedMonitors = null, floorYByMonitor = null) {
         if (!this._enabled) return;
 
         // Pause & hide during GNOME Overview or Lock Screen so shell transitions stay 100% silky
@@ -794,10 +797,11 @@ export class SnowManager {
                 activeKeys.add(floorKey);
                 const floorHiddenByMax = forceBackground ||
                     (maximizedMonitors ? maximizedMonitors.has(mIdx) : false);
+                const floorY = getMonitorFloorY(m, floorYByMonitor, mIdx);
                 const floorEntry = {
                     isFloor: true,
                     monitorIndex: mIdx,
-                    rect: { x: m.x, y: m.y + m.height, width: m.width, height: 1 },
+                    rect: { x: m.x, y: floorY, width: m.width, height: 1 },
                 };
 
                 let floorCap = this._caps.get(floorKey);
@@ -884,7 +888,7 @@ export class SnowManager {
                 for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
                     const m = monitors[mIdx];
                     if (f.x < m.x || f.x >= m.x + m.width) continue;
-                    const floorY = m.y + m.height;
+                    const floorY = getMonitorFloorY(m, floorYByMonitor, mIdx);
                     if (prevY <= floorY + 2 && f.y >= floorY - 2) {
                         hitFloor = true;
                         if (!forceBackground && !(maximizedMonitors && maximizedMonitors.has(mIdx))) {
