@@ -172,6 +172,10 @@ export const GnomeletManager = GObject.registerClass(
 
                 const promise = new Promise((resolve) => {
                     this._resolveImageFolderAsync(typeName, async (typeDir) => {
+                        if (!this._cancellable || this._cancellable.is_cancelled()) {
+                            resolve();
+                            return;
+                        }
                         if (!typeDir) {
                             this._failedTypes.add(typeName);
                             resolve();
@@ -193,6 +197,10 @@ export const GnomeletManager = GObject.registerClass(
                                             try {
                                                 let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
                                                 stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                                                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                                                    r({ valid: false });
+                                                    return;
+                                                }
                                                 const imageContent = createImageContentFromPixbuf(pixbuf);
                                                 if (!imageContent) {
                                                     r({ valid: false });
@@ -220,6 +228,10 @@ export const GnomeletManager = GObject.registerClass(
                         for (let i = 0; i < 16; i++) promises.push(loadFrame(i));
 
                         let results = await Promise.all(promises);
+                        if (!this._cancellable || this._cancellable.is_cancelled()) {
+                            resolve();
+                            return;
+                        }
                         for (let res of results) {
                             if (res && res.valid) {
                                 frames.push(res.content);

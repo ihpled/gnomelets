@@ -876,6 +876,10 @@ export class ChristmasPropsManager {
                         try {
                             const pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
                             stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                            if (!this._cancellable || this._cancellable.is_cancelled()) {
+                                resolve({ valid: false });
+                                return;
+                            }
                             const content = createImageContentFromPixbuf(pixbuf);
                             if (!content) {
                                 resolve({ valid: false });

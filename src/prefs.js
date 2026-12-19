@@ -216,7 +216,9 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                     let spawnRules = readSpawnRules();
 
                     types.forEach(type => {
-                        const row = new Adw.ActionRow({ title: type });
+                        const row = new Adw.ActionRow({
+                            title: GLib.markup_escape_text(type, -1),
+                        });
 
                         const check = new Gtk.CheckButton({
                             active: selectedSet.has(type),

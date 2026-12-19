@@ -205,12 +205,18 @@ export function createImageContentFromPixbuf(pixbuf) {
     });
 
     // GNOME 48+ requires CoglContext as the 1st argument to set_bytes() (6 args vs 5 in 45–47)
-    if (St.ImageContent.prototype.set_bytes.length >= 6) {
-        const coglContext = global.stage.context?.get_backend?.()?.get_cogl_context?.()
-            ?? global.stage.get_context?.()?.get_backend?.()?.get_cogl_context?.();
-        imageContent.set_bytes(coglContext, pixelBytes, pixelFormat, width, height, rowstride);
-    } else {
-        imageContent.set_bytes(pixelBytes, pixelFormat, width, height, rowstride);
+    try {
+        if (St.ImageContent.prototype.set_bytes.length >= 6) {
+            const coglContext = global.stage.context?.get_backend?.()?.get_cogl_context?.()
+                ?? global.stage.get_context?.()?.get_backend?.()?.get_cogl_context?.();
+            if (!coglContext) return null;
+            imageContent.set_bytes(coglContext, pixelBytes, pixelFormat, width, height, rowstride);
+        } else {
+            imageContent.set_bytes(pixelBytes, pixelFormat, width, height, rowstride);
+        }
+    } catch (e) {
+        console.error('[Gnomelets] Failed creating St.ImageContent:', e);
+        return null;
     }
 
     return imageContent;
