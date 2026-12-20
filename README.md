@@ -45,13 +45,44 @@ Want to add your own character? It's easy!
 
 1.  Navigate to the extension's `images` folder (usually in `~/.local/share/gnome-shell/extensions/gnomelets@.../images`).
 2.  Create a new folder with your character's name (e.g., `Robot`).
-3.  Add the PNG animation frames inside that folder:
+3.  Add your PNG animation frames using **either** layout:
+
+    **Option A — Per-State Subdirectories (recommended for multi-frame animations, up to 32 frames per state):**
+    ```text
+    images/Robot/
+      walk/          # Any number of PNG frames (naturally sorted: 0.png, 1.png, ..., 10.png)
+      idle/          # Optional (supports multi-frame animated idle!)
+      jump/          # Optional
+      fall/          # Optional (falls back to jump/)
+      drag/          # Optional (falls back to walk/)
+      climb/         # Optional (alias: climb_up/) — enables window-edge climbing!
+      climb_down/    # Optional (falls back to climb/)
+      mantle/        # Optional corner-hoist frame (falls back to climb/)
+      animation.json # Optional per-state { "ticksPerFrame": 3, "loop": true } overrides
+    ```
+    *   Adding a `climb/` (or `climb_up/`) folder automatically enables optional window-edge climbing for that character!
+    *   Optional `animation.json` example:
+        ```json
+        {
+          "walk": { "ticksPerFrame": 3 },
+          "idle": { "ticksPerFrame": 8, "loop": true },
+          "jump": { "ticksPerFrame": 3, "loop": false }
+        }
+        ```
+
+    **Option B — Classic Flat Numbered PNGs (fully supported):**
     *   **0.png - 3.png**: Walking animation frames.
     *   **4.png**: Idle frame.
     *   **5.png**: Jumping/Falling frame.
     *   **6.png - 7.png**: (Optional) Dragging animation frames. If missing, frames `1.png` and `3.png` are used.
-    *   **8.png - 9.png**: (Optional) Climbing animation frames (used by Santa).
-    *   **10.png**: (Optional) Gift-placing animation frame (used by Santa).
+    *   **8.png - 9.png**: (Optional) Upward climbing frames (enables climbing).
+    *   **10.png**: (Optional) Gift-placing frame (used by Santa).
+    *   **11.png**: (Optional) Falling frame.
+    *   **12.png - 13.png**: (Optional) Downward climbing frames.
+    *   **14.png**: (Optional) Mantling / corner-hoist frame.
+    *   **15.png**: (Optional) Gift-placed celebration frame (used by Santa).
+    *   *(You can even mix both: add a `climb/` subfolder to an existing flat character to give it climbing!)*
+
 4.  Reload the extension or restart GNOME Shell. Your new character will appear in the settings!
 
 ## Installation

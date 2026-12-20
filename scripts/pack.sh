@@ -30,7 +30,8 @@ zip -r "$ZIP_NAME" extension.js \
     utils.js \
     snow.js \
     christmasProps.js \
-    santaAI.js
+    santaAI.js \
+    climbController.js
 
 # Add README.md from root
 echo "📄 Adding README.md..."

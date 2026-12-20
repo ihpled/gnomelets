@@ -34,6 +34,26 @@ const PRIORITY_WEIGHTS = {
     5: 1,
 };
 
+// Recognized per-state animation subdirectories (case-insensitive)
+const SUBDIR_STATE_MAP = {
+    walk: 'walk',
+    idle: 'idle',
+    jump: 'jump',
+    fall: 'fall',
+    drag: 'drag',
+    climb: 'climb_up',
+    climb_up: 'climb_up',
+    climb_down: 'climb_down',
+    mantle: 'mantle',
+    place_gift: 'place_gift',
+    celebrate: 'celebrate',
+};
+const MAX_FRAMES_PER_STATE = 32;
+
+function naturalCompare(a, b) {
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 /**
  * GnomeletManager Class
  * Orchestrates the lifecycle of all characters and global resources.
@@ -157,12 +177,218 @@ export const GnomeletManager = GObject.registerClass(
         }
 
         /**
+         * Loads a single PNG Gio.File into an St.ImageContent asynchronously.
+         */
+        _loadPngFileAsync(imgFile) {
+            return new Promise((resolve) => {
+                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                    resolve({ valid: false });
+                    return;
+                }
+                imgFile.read_async(GLib.PRIORITY_DEFAULT, this._cancellable, (file, res) => {
+                    try {
+                        let stream = file.read_finish(res);
+                        GdkPixbuf.Pixbuf.new_from_stream_async(stream, this._cancellable, (_source, res2) => {
+                            try {
+                                let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
+                                stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                                    resolve({ valid: false });
+                                    return;
+                                }
+                                const imageContent = createImageContentFromPixbuf(pixbuf);
+                                if (!imageContent) {
+                                    resolve({ valid: false });
+                                    return;
+                                }
+                                resolve({
+                                    valid: true,
+                                    w: pixbuf.get_width(),
+                                    h: pixbuf.get_height(),
+                                    content: imageContent,
+                                });
+                            } catch (_e) {
+                                try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (_err) { }
+                                resolve({ valid: false });
+                            }
+                        });
+                    } catch (_e) {
+                        resolve({ valid: false });
+                    }
+                });
+            });
+        }
+
+        /**
+         * Lists direct children (name + isDir) of a Gio.File directory asynchronously.
+         */
+        _listDirectoryChildrenAsync(dir) {
+            return new Promise((resolve) => {
+                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                    resolve([]);
+                    return;
+                }
+                dir.enumerate_children_async(
+                    'standard::name,standard::type',
+                    Gio.FileQueryInfoFlags.NONE,
+                    GLib.PRIORITY_DEFAULT,
+                    this._cancellable,
+                    (obj, res) => {
+                        let enumerator;
+                        try {
+                            enumerator = obj.enumerate_children_finish(res);
+                        } catch (_e) {
+                            resolve([]);
+                            return;
+                        }
+
+                        const entries = [];
+                        const readNext = () => {
+                            if (!this._cancellable || this._cancellable.is_cancelled()) {
+                                try { enumerator.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (_err) { }
+                                resolve([]);
+                                return;
+                            }
+                            enumerator.next_files_async(64, GLib.PRIORITY_DEFAULT, this._cancellable, (en, nextRes) => {
+                                try {
+                                    const files = en.next_files_finish(nextRes);
+                                    if (files.length === 0) {
+                                        en.close_async(GLib.PRIORITY_DEFAULT, null, null);
+                                        resolve(entries);
+                                        return;
+                                    }
+                                    for (const info of files) {
+                                        entries.push({
+                                            name: info.get_name(),
+                                            isDir: info.get_file_type() === Gio.FileType.DIRECTORY,
+                                        });
+                                    }
+                                    readNext();
+                                } catch (_e) {
+                                    try { en.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (_err) { }
+                                    resolve(entries);
+                                }
+                            });
+                        };
+                        readNext();
+                    }
+                );
+            });
+        }
+
+        /**
+         * Loads optional `animation.json` from a character directory for per-state
+         * ticksPerFrame / loop overrides.
+         */
+        _loadAnimConfigAsync(typeDir) {
+            return new Promise((resolve) => {
+                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                    resolve({});
+                    return;
+                }
+                const cfgFile = typeDir.get_child('animation.json');
+                cfgFile.load_contents_async(this._cancellable, (obj, res) => {
+                    try {
+                        const [ok, bytes] = obj.load_contents_finish(res);
+                        if (!ok) {
+                            resolve({});
+                            return;
+                        }
+                        const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+                        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            resolve({});
+                            return;
+                        }
+                        const cleaned = {};
+                        for (const [rawKey, val] of Object.entries(parsed)) {
+                            const stateKey = SUBDIR_STATE_MAP[rawKey.toLowerCase()];
+                            if (!stateKey || !val || typeof val !== 'object') continue;
+                            const entry = {};
+                            if (Number.isFinite(val.ticksPerFrame)) {
+                                entry.ticksPerFrame = Math.max(1, Math.min(30, Math.round(val.ticksPerFrame)));
+                            }
+                            if (typeof val.loop === 'boolean') {
+                                entry.loop = val.loop;
+                            }
+                            if (Object.keys(entry).length > 0) {
+                                cleaned[stateKey] = entry;
+                            }
+                        }
+                        resolve(cleaned);
+                    } catch (_e) {
+                        resolve({});
+                    }
+                });
+            });
+        }
+
+        /**
+         * Maps flat legacy frames (0..15.png) into the normalized per-state animations map.
+         */
+        _buildLegacyAnimations(frames) {
+            const pick = (...indices) => indices.map(i => frames[i]).filter(Boolean);
+            return {
+                walk: pick(0, 1, 2, 3),
+                idle: pick(4),
+                jump: pick(5),
+                fall: pick(11),
+                drag: pick(6, 7),
+                climb_up: pick(8, 9),
+                climb_down: pick(12, 13),
+                mantle: pick(14),
+                place_gift: pick(10),
+                celebrate: pick(15),
+            };
+        }
+
+        /**
+         * Applies graceful fallbacks across missing optional animation states and
+         * detects optional climbing capability (`canClimb`).
+         */
+        _finalizeAnimations(rawAnims, firstValidFrame) {
+            const animations = {
+                walk: rawAnims.walk?.length ? rawAnims.walk : (firstValidFrame ? [firstValidFrame] : []),
+                idle: rawAnims.idle?.length ? rawAnims.idle : [],
+                jump: rawAnims.jump?.length ? rawAnims.jump : [],
+                fall: rawAnims.fall?.length ? rawAnims.fall : [],
+                drag: rawAnims.drag?.length ? rawAnims.drag : [],
+                climb_up: rawAnims.climb_up?.length ? rawAnims.climb_up : [],
+                climb_down: rawAnims.climb_down?.length ? rawAnims.climb_down : [],
+                mantle: rawAnims.mantle?.length ? rawAnims.mantle : [],
+                place_gift: rawAnims.place_gift?.length ? rawAnims.place_gift : [],
+                celebrate: rawAnims.celebrate?.length ? rawAnims.celebrate : [],
+            };
+
+            const fallbackFrame = animations.walk[0] || firstValidFrame || null;
+            if (!fallbackFrame) return { animations, canClimb: false };
+
+            if (animations.idle.length === 0) animations.idle = [fallbackFrame];
+            if (animations.jump.length === 0) animations.jump = [fallbackFrame];
+            if (animations.fall.length === 0) animations.fall = animations.jump;
+            if (animations.drag.length === 0) {
+                const w = animations.walk;
+                animations.drag = (w.length >= 4) ? [w[1], w[3]] : w;
+            }
+
+            const canClimb = animations.climb_up.length > 0;
+            if (canClimb) {
+                if (animations.climb_down.length === 0) animations.climb_down = animations.climb_up;
+                if (animations.mantle.length === 0) animations.mantle = animations.climb_up;
+            }
+            if (animations.place_gift.length === 0) animations.place_gift = animations.idle;
+            if (animations.celebrate.length === 0) animations.celebrate = animations.idle;
+
+            return { animations, canClimb };
+        }
+
+        /**
          * Loads resources and spawns gnomelets.
+         * Supports both flat numbered PNGs (0..15.png) and per-state subdirectories
+         * (walk/, idle/, jump/, fall/, drag/, climb/ or climb_up/, climb_down/, mantle/,
+         * place_gift/, celebrate/) plus optional animation.json.
          */
         async _loadResourcesAndSpawn(hardReset = false, syncDiffOnly = false) {
             let types = this._getDesiredTypesList();
-
-            let loadedSomething = false;
 
             const loadType = async (typeName) => {
                 if (this._resources[typeName] || this._failedTypes.has(typeName)) return; // Already loaded or missing
@@ -182,72 +408,125 @@ export const GnomeletManager = GObject.registerClass(
                             return;
                         }
 
-                        let frames = [];
-                        let frameW = 0;
-                        let frameH = 0;
-                        let anySuccess = false;
-
-                        const loadFrame = (index) => {
-                            return new Promise((r) => {
-                                let imgFile = typeDir.get_child(`${index}.png`);
-                                imgFile.read_async(GLib.PRIORITY_DEFAULT, this._cancellable, (file, res) => {
-                                    try {
-                                        let stream = file.read_finish(res);
-                                        GdkPixbuf.Pixbuf.new_from_stream_async(stream, this._cancellable, (source, res2) => {
-                                            try {
-                                                let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
-                                                stream.close_async(GLib.PRIORITY_DEFAULT, null, null);
-                                                if (!this._cancellable || this._cancellable.is_cancelled()) {
-                                                    r({ valid: false });
-                                                    return;
-                                                }
-                                                const imageContent = createImageContentFromPixbuf(pixbuf);
-                                                if (!imageContent) {
-                                                    r({ valid: false });
-                                                    return;
-                                                }
-                                                r({
-                                                    valid: true,
-                                                    w: pixbuf.get_width(),
-                                                    h: pixbuf.get_height(),
-                                                    content: imageContent,
-                                                });
-                                            } catch (e) {
-                                                try { stream.close_async(GLib.PRIORITY_DEFAULT, null, null); } catch (err) { }
-                                                r({ valid: false });
-                                            }
-                                        });
-                                    } catch (e) {
-                                        r({ valid: false });
-                                    }
-                                });
-                            });
-                        };
-
-                        let promises = [];
-                        for (let i = 0; i < 16; i++) promises.push(loadFrame(i));
-
-                        let results = await Promise.all(promises);
+                        const entries = await this._listDirectoryChildrenAsync(typeDir);
                         if (!this._cancellable || this._cancellable.is_cancelled()) {
                             resolve();
                             return;
                         }
-                        for (let res of results) {
+
+                        const stateSubdirs = new Map(); // canonical state -> dirName
+                        const flatPngSet = new Set();
+                        let hasAnimConfig = false;
+
+                        for (const entry of entries) {
+                            const lower = entry.name.toLowerCase();
+                            if (entry.isDir) {
+                                const canonical = SUBDIR_STATE_MAP[lower];
+                                if (canonical) {
+                                    // Prefer explicit `climb_up` over `climb` alias if both exist
+                                    if (!stateSubdirs.has(canonical) || lower === canonical) {
+                                        stateSubdirs.set(canonical, entry.name);
+                                    }
+                                }
+                            } else if (lower === 'animation.json') {
+                                hasAnimConfig = true;
+                            } else if (lower.endsWith('.png')) {
+                                flatPngSet.add(entry.name);
+                            }
+                        }
+
+                        let frameW = 0;
+                        let frameH = 0;
+                        let firstValidFrame = null;
+
+                        const recordDims = (res) => {
                             if (res && res.valid) {
-                                frames.push(res.content);
                                 if (frameW === 0) {
                                     frameW = res.w;
                                     frameH = res.h;
                                 }
-                                anySuccess = true;
-                            } else {
-                                frames.push(null);
+                                if (!firstValidFrame) firstValidFrame = res.content;
+                            }
+                        };
+
+                        // 1. Load flat legacy frames 0..15.png if present
+                        const frames = new Array(16).fill(null);
+                        const flatPromises = [];
+                        for (let i = 0; i < 16; i++) {
+                            const fname = `${i}.png`;
+                            if (flatPngSet.has(fname)) {
+                                flatPromises.push(
+                                    this._loadPngFileAsync(typeDir.get_child(fname)).then((res) => {
+                                        if (res && res.valid) {
+                                            frames[i] = res.content;
+                                            recordDims(res);
+                                        }
+                                    })
+                                );
                             }
                         }
 
-                        if (anySuccess && frameW > 0 && frameH > 0) {
-                            this._resources[typeName] = { frames, w: frameW, h: frameH };
-                            loadedSomething = true;
+                        // 2. Load any per-state subdirectories (overrides/augments flat frames)
+                        const subdirFrames = {};
+                        const subdirPromises = [];
+                        for (const [stateKey, dirName] of stateSubdirs.entries()) {
+                            subdirPromises.push((async () => {
+                                const subDir = typeDir.get_child(dirName);
+                                const subEntries = await this._listDirectoryChildrenAsync(subDir);
+                                if (!this._cancellable || this._cancellable.is_cancelled()) return;
+
+                                const pngNames = subEntries
+                                    .filter(e => !e.isDir && e.name.toLowerCase().endsWith('.png'))
+                                    .map(e => e.name)
+                                    .sort(naturalCompare)
+                                    .slice(0, MAX_FRAMES_PER_STATE);
+
+                                const loaded = await Promise.all(
+                                    pngNames.map(n => this._loadPngFileAsync(subDir.get_child(n)))
+                                );
+                                if (!this._cancellable || this._cancellable.is_cancelled()) return;
+
+                                const validContents = [];
+                                for (const r of loaded) {
+                                    if (r && r.valid) {
+                                        validContents.push(r.content);
+                                        recordDims(r);
+                                    }
+                                }
+                                if (validContents.length > 0) {
+                                    subdirFrames[stateKey] = validContents;
+                                }
+                            })());
+                        }
+
+                        const animConfigPromise = hasAnimConfig
+                            ? this._loadAnimConfigAsync(typeDir)
+                            : Promise.resolve({});
+
+                        const [, , animConfig] = await Promise.all([
+                            Promise.all(flatPromises),
+                            Promise.all(subdirPromises),
+                            animConfigPromise,
+                        ]);
+
+                        if (!this._cancellable || this._cancellable.is_cancelled()) {
+                            resolve();
+                            return;
+                        }
+
+                        const legacyAnims = this._buildLegacyAnimations(frames);
+                        const mergedRaw = { ...legacyAnims, ...subdirFrames };
+                        const { animations, canClimb } = this._finalizeAnimations(mergedRaw, firstValidFrame);
+
+                        if (firstValidFrame && frameW > 0 && frameH > 0) {
+                            this._resources[typeName] = {
+                                frames,
+                                animations,
+                                animConfig,
+                                canClimb,
+                                w: frameW,
+                                h: frameH,
+                            };
                         } else {
                             this._failedTypes.add(typeName);
                         }
@@ -553,6 +832,18 @@ export const GnomeletManager = GObject.registerClass(
             if (this._snowManager) this._snowManager.clearAccumulation();
         }
 
+        _packResource(typeName, res) {
+            return {
+                type: typeName,
+                frames: res.frames,
+                animations: res.animations,
+                animConfig: res.animConfig,
+                canClimb: res.canClimb,
+                w: res.w,
+                h: res.h,
+            };
+        }
+
         /**
          * Picks a resource either by exact `typeName`, or in Random mode honoring
          * per-type maxCount limits, spawnRate weights ('low'/'medium'/'high'/'always'),
@@ -562,7 +853,7 @@ export const GnomeletManager = GObject.registerClass(
             if (typeName) {
                 const res = this._resources[typeName];
                 if (!res) return null;
-                return { type: typeName, frames: res.frames, w: res.w, h: res.h };
+                return this._packResource(typeName, res);
             }
 
             // Random from selected
@@ -603,7 +894,7 @@ export const GnomeletManager = GObject.registerClass(
                 const topTier = alwaysPending.filter(e => e.rule.priority === bestPrio);
                 const chosen = topTier[Math.floor(Math.random() * topTier.length)];
                 const res = this._resources[chosen.type];
-                return { type: chosen.type, frames: res.frames, w: res.w, h: res.h };
+                return this._packResource(chosen.type, res);
             }
 
             // Phase 2: Weighted draw combining spawnRate and priority multiplier
@@ -627,7 +918,7 @@ export const GnomeletManager = GObject.registerClass(
             }
 
             const res = this._resources[chosenType];
-            return { type: chosenType, frames: res.frames, w: res.w, h: res.h };
+            return this._packResource(chosenType, res);
         }
 
         /**
@@ -725,7 +1016,7 @@ export const GnomeletManager = GObject.registerClass(
                 for (let i = 0; i < (count - current); i++) {
                     let res = this._pickResource();
                     if (!res) break;
-                    this._gnomelets.push(new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider));
+                    this._gnomelets.push(new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider, res));
                 }
             } else if (count < current) {
                 // Remove lowest-priority / non-'always' gnomelets first so high-priority types stay on screen
@@ -792,7 +1083,7 @@ export const GnomeletManager = GObject.registerClass(
                     if (!res) continue;
                     for (let i = 0; i < (desired - existingCount); i++) {
                         this._gnomelets.push(
-                            new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider)
+                            new Gnomelet(res.type, res.frames, res.w, res.h, this._settings, provider, res)
                         );
                     }
                 }
@@ -842,7 +1133,7 @@ export const GnomeletManager = GObject.registerClass(
                 for (const type of desiredTypes) {
                     const instanceRes = this._pickResource(type);
                     if (!instanceRes) continue;
-                    const p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider);
+                    const p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider, instanceRes);
                     const savedList = savedPool.get(type);
                     if (savedList && savedList.length > 0) {
                         p.deserialize(savedList.shift());
@@ -918,7 +1209,7 @@ export const GnomeletManager = GObject.registerClass(
                 if (!instanceRes) break;
 
                 spawnedCounts.set(instanceRes.type, (spawnedCounts.get(instanceRes.type) || 0) + 1);
-                let p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider);
+                let p = new Gnomelet(instanceRes.type, instanceRes.frames, instanceRes.w, instanceRes.h, this._settings, provider, instanceRes);
                 if (matchedSaved) p.deserialize(matchedSaved);
                 this._gnomelets.push(p);
             }

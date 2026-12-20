@@ -670,7 +670,7 @@ export class SantaAI {
      */
     _computeClimbStep(climb, nearLandingDist = Infinity) {
         const sub = climb.cycleTick % 4;
-        climb.stepIndex = Math.floor(climb.cycleTick / 4) % 2;
+        climb.stepIndex = Math.floor(climb.cycleTick / 4);
         climb.cycleTick++;
 
         const isUp = climb.direction < 0;

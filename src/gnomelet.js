@@ -19,6 +19,7 @@ import {
     UPDATE_INTERVAL_MS
 } from './utils.js';
 import { SantaAI } from './santaAI.js';
+import { ClimbController } from './climbController.js';
 
 /**
  * Gnomelet Class
@@ -27,7 +28,7 @@ import { SantaAI } from './santaAI.js';
  */
 export const Gnomelet = GObject.registerClass(
     class Gnomelet extends GObject.Object {
-        _init(typeName, frameImages, frameWidth, frameHeight, settings, resourceProvider) {
+        _init(typeName, frameImages, frameWidth, frameHeight, settings, resourceProvider, resourcePack = null) {
             super._init();
 
             this._typeName = typeName;
@@ -40,25 +41,30 @@ export const Gnomelet = GObject.registerClass(
             this._vy = 0; // Velocity Y
 
             // --- Animation State ---
-            this._frame = 0; // Current sprite frame index
+            this._currentContent = null;
+            this._lastAnimKey = null;
+            this._stateAnimTick = 0;
             this._animationTimer = 0; // Counter for animation timing
             this._savedFacing = Math.random() > 0.5; // Initial Direction
             this._idleTimer = 0; // Countdown for how long to stay idle
             this._lastLandedWindow = null;
             this._layeredWindowActor = null;
             this._santaAI = new SantaAI(this);
+            this._climbController = new ClimbController(this);
 
-            // --- Configurable Dimensions ---
-            this._frameWidth = frameWidth;
-            this._frameHeight = frameHeight;
-
-            // --- Image Resources ---
-            this._frameImages = frameImages;
+            // --- Configurable Dimensions & Image Resources ---
+            this._applyResourcePack(resourcePack || {
+                type: typeName,
+                frames: frameImages,
+                w: frameWidth,
+                h: frameHeight,
+            });
 
             // --- Dimensions and Scale ---
             this._updateDimensions();
 
             this._santaAI.clearTransientState();
+            this._climbController.clearTransientState();
             this._lastLandedWindow = null;
             this._randomizeStartPos();
 
@@ -83,8 +89,10 @@ export const Gnomelet = GObject.registerClass(
             this.actor.add_child(this._sprite);
 
             // Set initial frame content
-            if (this._frameImages.length > 0 && this._frameImages[0]) {
-                this._sprite.set_content(this._frameImages[0]);
+            const initialFrame = this._animations.walk?.[0] || this._frameImages?.[0] || null;
+            if (initialFrame) {
+                this._sprite.set_content(initialFrame);
+                this._currentContent = initialFrame;
             }
 
             this.actor._delegate = this; // Fix for DND source identification
@@ -96,6 +104,56 @@ export const Gnomelet = GObject.registerClass(
             this._updateInteraction();
             this.updateJumpPower();
             this._updateAnimation();
+        }
+
+        /**
+         * Applies a resource pack (supporting both subdirectory multi-frame animations
+         * and legacy flat frame arrays).
+         */
+        _applyResourcePack(res) {
+            this._typeName = res.type;
+            this._frameImages = res.frames || [];
+            this._frameWidth = res.w;
+            this._frameHeight = res.h;
+            this._animConfig = res.animConfig || {};
+
+            if (res.animations) {
+                this._animations = res.animations;
+                this._canClimb = !!res.canClimb;
+            } else {
+                // Fallback if constructed with only legacy frames array
+                const f = this._frameImages;
+                const pick = (...idx) => idx.map(i => f[i]).filter(Boolean);
+                const first = f.find(Boolean) || null;
+                const walk = pick(0, 1, 2, 3);
+                const fallback = walk[0] || first;
+                const idle = pick(4);
+                const jump = pick(5);
+                const fall = pick(11);
+                const drag = pick(6, 7);
+                const climbUp = pick(8, 9);
+                const climbDown = pick(12, 13);
+                const mantle = pick(14);
+                const placeGift = pick(10);
+                const celebrate = pick(15);
+
+                this._animations = {
+                    walk: walk.length ? walk : (fallback ? [fallback] : []),
+                    idle: idle.length ? idle : (fallback ? [fallback] : []),
+                    jump: jump.length ? jump : (fallback ? [fallback] : []),
+                    fall: fall.length ? fall : (jump.length ? jump : (fallback ? [fallback] : [])),
+                    drag: drag.length ? drag : (walk.length >= 4 ? [walk[1], walk[3]] : walk),
+                    climb_up: climbUp,
+                    climb_down: climbDown.length ? climbDown : climbUp,
+                    mantle: mantle.length ? mantle : climbUp,
+                    place_gift: placeGift.length ? placeGift : (idle.length ? idle : (fallback ? [fallback] : [])),
+                    celebrate: celebrate.length ? celebrate : (idle.length ? idle : (fallback ? [fallback] : [])),
+                };
+                this._canClimb = climbUp.length > 0;
+            }
+            this._currentContent = null;
+            this._lastAnimKey = null;
+            this._stateAnimTick = 0;
         }
 
         // Property to define facing based on Velocity X
@@ -183,6 +241,7 @@ export const Gnomelet = GObject.registerClass(
 
         _onDragBegin() {
             this._santaAI.onDragged();
+            this._climbController.clearTransientState();
             this._lastLandedWindow = null;
             this._layeredWindowActor = null;
             this._state = State.DRAGGING;
@@ -266,6 +325,7 @@ export const Gnomelet = GObject.registerClass(
 
             this._state = State.FALLING;
             this._santaAI.onDragged();
+            this._climbController.clearTransientState();
 
             // Calculate and apply momentum from drag
             const momentum = this._calculateMomentum();
@@ -363,10 +423,7 @@ export const Gnomelet = GObject.registerClass(
             if (data.type && data.type !== this._typeName && this._resourceProvider) {
                 let res = this._resourceProvider(data.type);
                 if (res) {
-                    this._typeName = res.type;
-                    this._frameImages = res.frames;
-                    this._frameWidth = res.w;
-                    this._frameHeight = res.h;
+                    this._applyResourcePack(res);
                     this.updateScale();
                 }
             }
@@ -383,8 +440,8 @@ export const Gnomelet = GObject.registerClass(
             if (data.facing !== undefined) this._savedFacing = data.facing;
             if (data.idleTimer !== undefined) this._idleTimer = data.idleTimer;
 
-            this.actor.set_position(this._x, this._y);
-            this.setFrame(this._frame); // Refresh frame in case type changed
+            this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
+            this._updateAnimation(); // Refresh frame in case type changed
         }
 
         /**
@@ -397,7 +454,7 @@ export const Gnomelet = GObject.registerClass(
                 return;
             }
 
-            // Santa Christmas special states (placing gift / climbing edges)
+            // Special states (Santa gift placement / climbing edges / optional exploratory climbing)
             if (this._state === State.PLACING_GIFT) {
                 if (this._santaAI.updatePlacingGift(windows, forceBackground, dockContainer)) {
                     return;
@@ -406,7 +463,11 @@ export const Gnomelet = GObject.registerClass(
                 if (this._santaAI.updateClimbing(windows, forceBackground, dockContainer, christmasContext, floorYByMonitor)) {
                     return;
                 }
+                if (this._climbController.updateClimbing(windows, forceBackground, dockContainer, floorYByMonitor)) {
+                    return;
+                }
             }
+            this._climbController.tickCooldown();
 
             // Physics (Gravity)
             if (this._state === State.FALLING || this._state === State.JUMPING) {
@@ -540,6 +601,7 @@ export const Gnomelet = GObject.registerClass(
                 }
             } else {
                 // Not on ground
+                const santaActive = this._santaAI.isActive(christmasContext);
                 if (this._state !== State.JUMPING) {
                     // Logic: If we were walking and now we are not on ground, we are walking off an edge.
                     let handled = false;
@@ -547,6 +609,11 @@ export const Gnomelet = GObject.registerClass(
                         handled = this._santaAI.handleEdgeReached(
                             windows, this._lastLandedWindow, currentMonitor, christmasContext
                         );
+                        if (!handled) {
+                            handled = this._climbController.tryClimbDownEdge(
+                                windows, this._lastLandedWindow, currentMonitor, santaActive
+                            );
+                        }
                         if (!handled && Math.random() < 0.5) {
                             this._performJump();
                             handled = true;
@@ -558,9 +625,10 @@ export const Gnomelet = GObject.registerClass(
                     }
                 }
 
-                // Mid-air edge grab for Santa climbing toward a tree
+                // Mid-air edge grab (Santa toward a tree, or exploratory climb for any character with `climb/`)
                 if ((this._state === State.FALLING || this._state === State.JUMPING) &&
-                    this._santaAI.tryMidAirEdgeGrab(windows, currentMonitor, christmasContext)) {
+                    (this._santaAI.tryMidAirEdgeGrab(windows, currentMonitor, christmasContext) ||
+                     this._climbController.tryMidAirEdgeGrab(windows, currentMonitor, santaActive))) {
                     this._updateAnimation();
                     this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
                     return;
@@ -568,11 +636,19 @@ export const Gnomelet = GObject.registerClass(
             }
 
             // --- AI Behavior ---
+            const santaActive = this._santaAI.isActive(christmasContext);
             const santaControlled = onGround &&
                 this._santaAI.updateGroundedAI(windows, landedOnWindow, currentMonitor, christmasContext);
 
             if (!santaControlled && this._state === State.WALKING) {
                 this._idleTimer = 0;
+
+                // Optional exploratory climbing when approaching a window's vertical side edge
+                if (this._climbController.tryStartGroundedClimb(windows, landedOnWindow, currentMonitor, santaActive)) {
+                    this._updateAnimation();
+                    this.actor.set_position(Math.floor(this._x), Math.floor(this._y));
+                    return;
+                }
                 // Chance to stop walking
                 if (Math.random() < 0.02) {
                     this._state = State.IDLE;
@@ -756,15 +832,13 @@ export const Gnomelet = GObject.registerClass(
                 const keepType = this._settings.get_string('gnomelet-spawn-mode') === 'per-character';
                 let res = keepType ? this._resourceProvider(this._typeName) : this._resourceProvider(null, this);
                 if (res) {
-                    this._typeName = res.type;
-                    this._frameImages = res.frames;
-                    this._frameWidth = res.w;
-                    this._frameHeight = res.h;
+                    this._applyResourcePack(res);
                     this.updateScale();
                 }
             }
 
             this._santaAI.onDragged();
+            this._climbController.clearTransientState();
             this._lastLandedWindow = null;
             this._randomizeStartPos();
             this._vx = 0;
@@ -800,80 +874,119 @@ export const Gnomelet = GObject.registerClass(
         }
 
         /**
-         * Calculates the correct frame based on state and time.
+         * Resolves the animation key, frame list, and playback parameters for the current state,
+         * supporting arbitrary frame counts per state and optional `animation.json` overrides.
          */
-        _updateAnimation() {
-            this._animationTimer++;
-            let frameIndex = 0;
+        _resolveAnimationClip() {
+            const anims = this._animations;
+            let key = 'walk';
+            let defaultTicks = 4;
+            let defaultLoop = true;
+            let forcedIndex = null;
+
             switch (this._state) {
-                case State.WALKING:
-                    let walkFrames = [0, 1, 2, 3];
-                    let speed = 4; // Frame changes every 4 ticks
-                    let idx = Math.floor(this._animationTimer / speed) % walkFrames.length;
-                    frameIndex = walkFrames[idx];
+                case State.WALKING: {
+                    key = 'walk';
+                    const len = anims.walk?.length || 1;
+                    defaultTicks = len >= 10 ? 2 : (len >= 6 ? 3 : 4);
                     break;
+                }
                 case State.IDLE:
-                    frameIndex = 4;
+                    key = 'idle';
+                    defaultTicks = 6;
                     break;
                 case State.JUMPING:
-                    frameIndex = (this._vy > 2 && this._frameImages[11]) ? 11 : 5;
+                    if (this._vy > 2 && anims.fall && anims.fall !== anims.jump && anims.fall.length > 0) {
+                        key = 'fall';
+                        defaultTicks = 4;
+                        defaultLoop = true;
+                    } else {
+                        key = 'jump';
+                        defaultTicks = 3;
+                        defaultLoop = false;
+                    }
                     break;
                 case State.FALLING:
-                    frameIndex = this._frameImages[11] ? 11 : 5;
+                    key = 'fall';
+                    defaultTicks = 4;
+                    defaultLoop = true;
                     break;
-                case State.DRAGGING:
-                    // Cycle between two dragging frames
-                    let dragFrames = [1, 3];
-                    if (this._frameImages[6] && this._frameImages[7]) {
-                        dragFrames = [6, 7];
-                    }
-                    let dragSpeed = 8;
-                    let dIdx = Math.floor(this._animationTimer / dragSpeed) % dragFrames.length;
-                    frameIndex = dragFrames[dIdx];
+                case State.DRAGGING: {
+                    key = 'drag';
+                    const len = anims.drag?.length || 1;
+                    defaultTicks = len >= 4 ? 5 : 8;
                     break;
+                }
                 case State.CLIMBING: {
-                    const climb = this._santaAI ? this._santaAI.climbInfo : null;
-                    if (climb && (climb.phase === 'mantling' || climb.phase === 'mounting') && this._frameImages[14]) {
-                        frameIndex = 14;
+                    const climb = (this._santaAI && this._santaAI.isClimbing)
+                        ? this._santaAI.climbInfo
+                        : (this._climbController && this._climbController.isClimbing ? this._climbController.climbInfo : null);
+                    if (climb && (climb.phase === 'mantling' || climb.phase === 'mounting') && anims.mantle?.length) {
+                        key = 'mantle';
+                        defaultTicks = 4;
+                        defaultLoop = false;
                     } else if (climb && climb.direction > 0) {
-                        const downFrames = (this._frameImages[12] && this._frameImages[13])
-                            ? [12, 13]
-                            : ((this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3]);
-                        const stepIdx = (climb.stepIndex !== undefined)
-                            ? (climb.stepIndex % downFrames.length)
-                            : (Math.floor(this._animationTimer / 5) % downFrames.length);
-                        frameIndex = downFrames[stepIdx];
+                        key = 'climb_down';
+                        defaultTicks = 5;
+                        if (climb.stepIndex !== undefined) forcedIndex = climb.stepIndex;
                     } else {
-                        const upFrames = (this._frameImages[8] && this._frameImages[9]) ? [8, 9] : [1, 3];
-                        const stepIdx = (climb && climb.stepIndex !== undefined)
-                            ? (climb.stepIndex % upFrames.length)
-                            : (Math.floor(this._animationTimer / 5) % upFrames.length);
-                        frameIndex = upFrames[stepIdx];
+                        key = 'climb_up';
+                        defaultTicks = 5;
+                        if (climb && climb.stepIndex !== undefined) forcedIndex = climb.stepIndex;
                     }
                     break;
                 }
                 case State.PLACING_GIFT:
-                    if (this._santaAI && this._santaAI.giftPlaced && this._frameImages[15]) {
-                        frameIndex = 15;
-                    } else {
-                        frameIndex = this._frameImages[10] ? 10 : 4;
-                    }
+                    key = (this._santaAI && this._santaAI.giftPlaced) ? 'celebrate' : 'place_gift';
+                    defaultTicks = 4;
                     break;
             }
-            this.setFrame(frameIndex);
+
+            const frames = (anims[key] && anims[key].length > 0) ? anims[key] : anims.walk;
+            const cfg = this._animConfig?.[key];
+            const ticksPerFrame = cfg?.ticksPerFrame ?? defaultTicks;
+            const loop = cfg?.loop ?? defaultLoop;
+            return { key, frames, ticksPerFrame, loop, forcedIndex };
         }
 
         /**
-         * Applies the frame and handles horizontal flipping (mirroring).
+         * Calculates the correct frame based on state and time.
          */
-        setFrame(frameIndex) {
-            if (this._frame === frameIndex && this._lastFacing === this.facingRight) return;
+        _updateAnimation() {
+            this._animationTimer++;
+            const { key, frames, ticksPerFrame, loop, forcedIndex } = this._resolveAnimationClip();
 
-            this._frame = frameIndex;
+            if (key !== this._lastAnimKey) {
+                this._lastAnimKey = key;
+                this._stateAnimTick = 0;
+            } else {
+                this._stateAnimTick++;
+            }
+
+            if (!frames || frames.length === 0) return;
+
+            let idx;
+            if (forcedIndex !== null) {
+                idx = forcedIndex % frames.length;
+            } else {
+                const rawIdx = Math.floor(this._stateAnimTick / Math.max(1, ticksPerFrame));
+                idx = loop ? (rawIdx % frames.length) : Math.min(rawIdx, frames.length - 1);
+            }
+
+            this.setFrameContent(frames[idx]);
+        }
+
+        /**
+         * Applies the frame content and handles horizontal flipping (mirroring).
+         */
+        setFrameContent(content) {
+            if (this._currentContent === content && this._lastFacing === this.facingRight) return;
+
+            this._currentContent = content;
             this._lastFacing = this.facingRight;
 
-            if (this._frameImages && this._frameImages[frameIndex]) {
-                this._sprite.set_content(this._frameImages[frameIndex]);
+            if (content) {
+                this._sprite.set_content(content);
             }
 
             // Horizontal mirroring
@@ -904,6 +1017,10 @@ export const Gnomelet = GObject.registerClass(
                 this._santaAI.destroy();
                 this._santaAI = null;
             }
+            if (this._climbController) {
+                this._climbController.destroy();
+                this._climbController = null;
+            }
 
             if (this._sprite) {
                 this._sprite.set_content(null);
@@ -923,6 +1040,9 @@ export const Gnomelet = GObject.registerClass(
             }
             this._lastLandedWindow = null;
             this._layeredWindowActor = null;
+            this._currentContent = null;
+            this._animations = null;
+            this._animConfig = null;
             this._frameImages = [];
             this._settings = null;
             this._resourceProvider = null;

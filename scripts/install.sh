@@ -7,7 +7,7 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 SRC_DIR="$PROJECT_ROOT/src"
 
-FILES_TO_INSTALL="extension.js prefs.js metadata.json schemas images assets manager.js gnomelet.js indicator.js utils.js snow.js christmasProps.js santaAI.js"
+FILES_TO_INSTALL="extension.js prefs.js metadata.json schemas images assets manager.js gnomelet.js indicator.js utils.js snow.js christmasProps.js santaAI.js climbController.js"
 ZIP_MODE=false
 
 # Check for --zip argument
@@ -42,7 +42,17 @@ else
         mkdir -p "$INSTALL_DIR"
     fi
 
-    # 3. Copy files
+    # 3. Clean stale files inside built-in character folders before copying (preserves custom user characters)
+    if [ -d "$INSTALL_DIR/images" ]; then
+        for char_dir in images/*/; do
+            char_name="$(basename "$char_dir")"
+            if [ -d "$INSTALL_DIR/images/$char_name" ]; then
+                rm -rf "$INSTALL_DIR/images/$char_name"
+            fi
+        done
+    fi
+
+    # 4. Copy files
     echo "📦 Copying files to $INSTALL_DIR..."
     cp -r $FILES_TO_INSTALL "$INSTALL_DIR"
 
