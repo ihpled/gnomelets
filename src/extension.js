@@ -1,3 +1,4 @@
+import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -9,6 +10,11 @@ import { GnomeletIndicator } from './indicator.js';
  */
 export default class DesktopGnomeletsExtension extends Extension {
     enable() {
+        this._resource = Gio.Resource.load(
+            this.dir.get_child('gnomelets.gresource').get_path()
+        );
+        Gio.resources_register(this._resource);
+
         this._settings = this.getSettings();
         this._manager = new GnomeletManager(this._settings);
         this._manager.enable();
@@ -34,6 +40,11 @@ export default class DesktopGnomeletsExtension extends Extension {
         if (this._settings) {
             this._settings.disconnectObject(this);
             this._settings = null;
+        }
+
+        if (this._resource) {
+            Gio.resources_unregister(this._resource);
+            this._resource = null;
         }
     }
 

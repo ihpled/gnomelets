@@ -4,6 +4,8 @@ import Gio from 'gi://Gio';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import { RESOURCE_URI } from './utils.js';
+
 /**
  * Indicator for the extension.
  */
@@ -15,8 +17,8 @@ export const GnomeletIndicator = GObject.registerClass(
             this._extension = extension;
             this._manager = extension._manager;
 
-            let iconPath = extension.dir.get_child('images').get_child('icon.png');
-            let gicon = new Gio.FileIcon({ file: iconPath });
+            const iconFile = Gio.File.new_for_uri(`${RESOURCE_URI}/images/icon.png`);
+            const gicon = new Gio.FileIcon({ file: iconFile });
             let icon = new St.Icon({
                 gicon: gicon,
                 style_class: 'system-status-icon',

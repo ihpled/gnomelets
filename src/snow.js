@@ -4,6 +4,7 @@ import St from 'gi://St';
 import Cairo from 'gi://cairo';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
+    RESOURCE_URI,
     isWindowMaximized,
     isWindowActorDestroyed,
     shouldUseBackgroundLayer,
@@ -527,8 +528,7 @@ export class SnowManager {
 
     _getFlakeIcon() {
         if (!this._flakeIcon) {
-            const file = Gio.File.new_for_uri(import.meta.url);
-            const imgFile = file.get_parent().get_child('assets').get_child('christmas').get_child('snowflake.png');
+            const imgFile = Gio.File.new_for_uri(`${RESOURCE_URI}/assets/christmas/snowflake.png`);
             this._flakeIcon = new Gio.FileIcon({ file: imgFile });
         }
         return this._flakeIcon;

@@ -10,6 +10,7 @@ import { Gnomelet } from './gnomelet.js';
 import { SnowManager } from './snow.js';
 import { ChristmasPropsManager } from './christmasProps.js';
 import {
+    RESOURCE_URI,
     isWindowMaximized,
     isWindowActorDestroyed,
     resolveEffectiveFocusWindow,
@@ -91,33 +92,60 @@ export const GnomeletManager = GObject.registerClass(
 
         /**
          * Helper to resolve the correct folder for a given type name asynchronously.
+         * Checks custom/local character folders in <extensionDir>/images first, then
+         * falls back to built-in characters bundled in the GResource.
          */
         _resolveImageFolderAsync(typeName, callback) {
-            if (!typeName) {
+            if (!typeName || !this._cancellable || this._cancellable.is_cancelled()) {
                 callback(null);
                 return;
             }
 
-            let file = Gio.File.new_for_uri(import.meta.url);
-            let imagesDir = file.get_parent().get_child('images');
-            let typeDir = imagesDir.get_child(typeName);
+            const checkResourceFallback = () => {
+                if (!this._cancellable || this._cancellable.is_cancelled()) {
+                    callback(null);
+                    return;
+                }
+                const resourceTypeDir = Gio.File.new_for_uri(`${RESOURCE_URI}/images`).get_child(typeName);
+                resourceTypeDir.query_info_async(
+                    Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
+                    Gio.FileQueryInfoFlags.NONE,
+                    GLib.PRIORITY_DEFAULT,
+                    this._cancellable,
+                    (obj, res) => {
+                        try {
+                            const info = obj.query_info_finish(res);
+                            if (info.get_file_type() === Gio.FileType.DIRECTORY) {
+                                callback(resourceTypeDir);
+                            } else {
+                                callback(null);
+                            }
+                        } catch (_e) {
+                            callback(null);
+                        }
+                    }
+                );
+            };
 
-            typeDir.query_info_async(
+            const file = Gio.File.new_for_uri(import.meta.url);
+            const localTypeDir = file.get_parent().get_child('images').get_child(typeName);
+
+            localTypeDir.query_info_async(
                 Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
                 Gio.FileQueryInfoFlags.NONE,
                 GLib.PRIORITY_DEFAULT,
                 this._cancellable,
                 (obj, res) => {
                     try {
-                        let info = obj.query_info_finish(res);
+                        const info = obj.query_info_finish(res);
                         if (info.get_file_type() === Gio.FileType.DIRECTORY) {
-                            callback(typeDir);
-                        } else {
-                            callback(null);
+                            callback(localTypeDir);
+                            return;
                         }
-                    } catch (e) {
-                        callback(null);
+                    } catch (_e) {
+                        // Not found on disk; fall back to GResource below
                     }
+                    checkResourceFallback();
                 }
             );
         }

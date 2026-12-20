@@ -13,6 +13,9 @@ if [ -f "$ZIP_NAME" ]; then
     rm "$ZIP_NAME"
 fi
 
+echo "📦 Compiling GResources..."
+glib-compile-resources --sourcedir="$SRC_DIR" --target="$SRC_DIR/gnomelets.gresource" "$SRC_DIR/gnomelets.gresource.xml" || exit 1
+
 echo "📦 Packaging from $SRC_DIR..."
 
 # Zip the extension files from src
@@ -22,8 +25,7 @@ zip -r "$ZIP_NAME" extension.js \
     metadata.json \
     prefs.js \
     schemas/org.gnome.shell.extensions.gnomelets.gschema.xml \
-    images/ \
-    assets/ \
+    gnomelets.gresource \
     manager.js \
     gnomelet.js \
     indicator.js \

@@ -5,6 +5,8 @@ import GLib from 'gi://GLib';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+const RESOURCE_PREFIX = '/org/gnome/Shell/Extensions/gnomelets';
+
 export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -194,9 +196,25 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
             updateModeUI();
         });
 
-        // Dynamic listing of gnomelet types
-        const file = Gio.File.new_for_uri(import.meta.url);
-        const imagesDir = file.get_parent().get_child('images');
+        // Dynamic listing of gnomelet types: built-in characters from GResource + custom folders in images/
+        const builtinTypes = new Set();
+        try {
+            const resourcePath = this.dir.get_child('gnomelets.gresource').get_path();
+            const resource = Gio.Resource.load(resourcePath);
+            const children = resource.enumerate_children(
+                `${RESOURCE_PREFIX}/images`,
+                Gio.ResourceLookupFlags.NONE
+            );
+            for (const child of children) {
+                if (child.endsWith('/')) {
+                    builtinTypes.add(child.slice(0, -1));
+                }
+            }
+        } catch (e) {
+            console.error('[Gnomelets] Failed to list built-in gnomelet types from GResource:', e);
+        }
+
+        const imagesDir = this.dir.get_child('images');
 
         imagesDir.enumerate_children_async(
             'standard::name,standard::type',
@@ -401,32 +419,34 @@ export default class DesktopGnomeletsPreferences extends ExtensionPreferences {
                     enumerator = obj.enumerate_children_finish(res);
                 } catch (e) {
                     if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
-                    console.error('Failed to list gnomelet types:', e);
-                    populateTypes([]);
+                    if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
+                        console.error('[Gnomelets] Failed to list custom gnomelet types:', e);
+                    }
+                    populateTypes([...builtinTypes]);
                     return;
                 }
 
-                const types = [];
+                const types = new Set(builtinTypes);
                 const readNextBatch = () => {
                     enumerator.next_files_async(64, GLib.PRIORITY_DEFAULT, cancellable, (en, nextRes) => {
                         try {
                             const files = en.next_files_finish(nextRes);
                             if (files.length === 0) {
                                 en.close_async(GLib.PRIORITY_DEFAULT, null, null);
-                                populateTypes(types);
+                                populateTypes([...types]);
                                 return;
                             }
                             for (const info of files) {
                                 if (info.get_file_type() === Gio.FileType.DIRECTORY) {
-                                    types.push(info.get_name());
+                                    types.add(info.get_name());
                                 }
                             }
                             readNextBatch();
                         } catch (e) {
                             en.close_async(GLib.PRIORITY_DEFAULT, null, null);
                             if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
-                            console.error('Failed to read gnomelet types:', e);
-                            populateTypes(types);
+                            console.error('[Gnomelets] Failed to read custom gnomelet types:', e);
+                            populateTypes([...types]);
                         }
                     });
                 };

@@ -4,6 +4,9 @@ import Meta from 'gi://Meta';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+export const RESOURCE_PREFIX = '/org/gnome/Shell/Extensions/gnomelets';
+export const RESOURCE_URI = `resource://${RESOURCE_PREFIX}`;
+
 export const UPDATE_INTERVAL_MS = 50; // Update loop runs every 50ms (~20 FPS)
 export const GRAVITY = 2;             // Vertical acceleration per frame
 export const WALK_SPEED = 3;          // Horizontal pixels per frame

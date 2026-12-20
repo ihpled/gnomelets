@@ -43,7 +43,7 @@ You can customize your experience via the extension settings:
 
 Want to add your own character? It's easy!
 
-1.  Navigate to the extension's `images` folder (usually in `~/.local/share/gnome-shell/extensions/gnomelets@.../images`).
+1.  Create (if it does not exist yet) and navigate to the extension's `images` folder (usually `~/.local/share/gnome-shell/extensions/gnomelets@mcast.gnomext.com/images`).
 2.  Create a new folder with your character's name (e.g., `Robot`).
 3.  Add your PNG animation frames using **either** layout:
 

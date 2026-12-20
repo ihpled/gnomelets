@@ -7,6 +7,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 
 import {
+    RESOURCE_URI,
     GRAVITY,
     UPDATE_INTERVAL_MS,
     shouldUseBackgroundLayer,
@@ -864,8 +865,7 @@ export class ChristmasPropsManager {
         this._loading = true;
         if (!this._cancellable) this._cancellable = new Gio.Cancellable();
 
-        const file = Gio.File.new_for_uri(import.meta.url);
-        const xmasDir = file.get_parent().get_child('assets').get_child('christmas');
+        const xmasDir = Gio.File.new_for_uri(`${RESOURCE_URI}/assets/christmas`);
 
         const loadImage = (name) => new Promise((resolve) => {
             const imgFile = xmasDir.get_child(name);
